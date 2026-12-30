@@ -12,6 +12,7 @@ import { requireApiUser } from '$lib/server/auth/guard';
 import { extractThumbnail, makeImagePreview, probeMedia } from '$lib/server/ffmpeg';
 import { enqueueProxy, needsProxy } from '$lib/server/proxyQueue';
 import { serializeMedia } from '$lib/server/serialize';
+import { hashFile } from '$lib/server/hash';
 
 function detectKind(mime: string, name: string): 'video' | 'audio' | 'image' | 'subtitle' | 'other' {
   const ext = path.extname(name).toLowerCase();
@@ -39,6 +40,8 @@ export const POST: RequestHandler = async (event) => {
 
   const { Media } = getModels();
   const created: ReturnType<typeof serializeMedia>[] = [];
+  const duplicates: { name: string; matchedName: string }[] = [];
+  const seenHashes = new Set<string>(); // dedup dentro del mismo lote de subida
   const filePromises: Promise<void>[] = [];
 
   const busboy = Busboy({ headers: { 'content-type': ct }, limits: { files: 20 } });
@@ -60,6 +63,21 @@ export const POST: RequestHandler = async (event) => {
         fs.unlinkSync(storagePath);
         return;
       }
+      // Dedup por contenido: SHA-256 del archivo. Si este usuario ya subió contenido
+      // idéntico (aunque cambie el nombre), se omite para no duplicar en el servidor.
+      const contentHash = await hashFile(storagePath);
+      let matchedName: string | null = null;
+      if (seenHashes.has(contentHash)) matchedName = '(otro archivo de esta subida)';
+      else {
+        const existing = await Media.findOne({ where: { ownerId: user.id, contentHash } });
+        if (existing) matchedName = existing.originalName;
+      }
+      if (matchedName !== null) {
+        fs.unlinkSync(storagePath);
+        duplicates.push({ name: safeName, matchedName });
+        return;
+      }
+      seenHashes.add(contentHash);
       const kind = detectKind(mimeType, safeName);
       let duration = 0;
       let width: number | null = null;
@@ -93,7 +111,7 @@ export const POST: RequestHandler = async (event) => {
       const row = await Media.create({
         ownerId: user.id, filename: storageName, originalName: safeName, kind,
         mimeType: mimeType || 'application/octet-stream', size,
-        storagePath, duration, width, height, probe, previewPath
+        storagePath, duration, width, height, probe, previewPath, contentHash
       });
       created.push(serializeMedia(row));
       if (kind === 'video' && needsProxy(row)) enqueueProxy(row.id);
@@ -109,6 +127,6 @@ export const POST: RequestHandler = async (event) => {
   await done;
   await Promise.all(filePromises);
 
-  if (!created.length) return json({ error: 'No se recibieron archivos' }, { status: 400 });
-  return json(created, { status: 201 });
+  if (!created.length && !duplicates.length) return json({ error: 'No se recibieron archivos' }, { status: 400 });
+  return json({ media: created, duplicates }, { status: 201 });
 };

@@ -245,10 +245,12 @@
   }
 
   async function onSrtFile(e: Event) {
-    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    // Capturar la referencia ANTES del await: tras un await, e.currentTarget ya es null.
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
     if (!file) return;
     await importSrtText(await file.text());
-    (e.currentTarget as HTMLInputElement).value = '';
+    input.value = '';
   }
 
   function downloadSrt() {
@@ -273,12 +275,18 @@
     const finish = (fn: () => void) => { upload = null; fn(); };
     xhr.onload = () => finish(() => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        let created: Media[] = [];
-        try { created = JSON.parse(xhr.responseText); } catch { /* respuesta no JSON */ }
+        let payload: { media?: Media[]; duplicates?: { name: string; matchedName: string }[] } = {};
+        try { payload = JSON.parse(xhr.responseText); } catch { /* respuesta no JSON */ }
+        const created = payload.media || [];
+        const serverDupes = payload.duplicates || [];
         media = [...created, ...media];
         if (created.some((m) => m.proxyStatus === 'queued' || m.proxyStatus === 'running')) pollProxies();
-        uploadMsg = { text: [dupeText, `${created.length} subido(s)`].filter(Boolean).join(' · '), kind: 'info' };
-        flash(`+${created.length} ${t('media', $lang)}`);
+        const parts: string[] = [];
+        if (dupeText) parts.push(dupeText);
+        if (serverDupes.length) parts.push(`Duplicados de contenido (omitidos): ${serverDupes.map((d) => d.name).join(', ')}`);
+        if (created.length) parts.push(`${created.length} subido(s)`);
+        uploadMsg = { text: parts.join(' · '), kind: (dupeText || serverDupes.length) ? 'warn' : 'info' };
+        if (created.length) flash(`+${created.length} ${t('media', $lang)}`);
       } else {
         let msg = 'Error subiendo';
         try { msg = JSON.parse(xhr.responseText).error || msg; } catch { /* ignore */ }
@@ -469,12 +477,14 @@
   }
 
   async function uploadThumb(e: Event) {
-    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    // Capturar la referencia ANTES del await (e.currentTarget es null tras el await).
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
     if (!file) return;
     const form = new FormData(); form.append('file', file);
     const res = await fetch(`/api/projects/${projectId}/thumbnail`, { method: 'POST', body: form });
     if (res.ok) { const d = await res.json(); project!.thumbnailUrl = d.thumbnailUrl; flash('Miniatura actualizada'); }
-    (e.currentTarget as HTMLInputElement).value = '';
+    input.value = '';
   }
 
   async function generateThumb() {

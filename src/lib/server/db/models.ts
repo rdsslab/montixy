@@ -51,10 +51,11 @@ export interface MediaAttrs {
   proxyPath: string | null;
   proxyStatus: 'none' | 'queued' | 'running' | 'ready' | 'error';
   previewPath: string | null;
+  contentHash: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
-export type MediaCreation = Optional<MediaAttrs, 'id' | 'size' | 'duration' | 'width' | 'height' | 'probe' | 'proxyPath' | 'proxyStatus' | 'previewPath'>;
+export type MediaCreation = Optional<MediaAttrs, 'id' | 'size' | 'duration' | 'width' | 'height' | 'probe' | 'proxyPath' | 'proxyStatus' | 'previewPath' | 'contentHash'>;
 export interface MediaInstance extends Model<MediaAttrs, MediaCreation>, MediaAttrs {}
 
 export interface ProjectAttrs {
@@ -227,7 +228,8 @@ export function defineModels(sequelize: Sequelize): Models {
     probe: { ...jsonField('probe', null), allowNull: true },
     proxyPath: { type: DataTypes.TEXT, allowNull: true },
     proxyStatus: { type: DataTypes.STRING(20), defaultValue: 'none' },
-    previewPath: { type: DataTypes.TEXT, allowNull: true }
+    previewPath: { type: DataTypes.TEXT, allowNull: true },
+    contentHash: { type: DataTypes.STRING(64), allowNull: true }
   }, opts);
 
   const Project = sequelize.define<ProjectInstance, ProjectCreation>('Project', {

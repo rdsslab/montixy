@@ -1,5 +1,7 @@
 import { DataTypes, Sequelize } from 'sequelize';
+import fs from 'node:fs';
 import { config, ensureDirs } from '../config';
+import { hashFile } from '../hash';
 import { defineModels, type Models } from './models';
 
 ensureDirs();
@@ -31,6 +33,8 @@ export function initDb(): Promise<void> {
       await sequelize.sync();
       await migrateColumns();
       await seedSuperAdmin(m);
+      // Hashes de medios existentes en segundo plano (no bloquea el arranque).
+      void backfillMediaHashes().catch((e) => console.warn('backfill hashes', e));
     })().catch((err) => {
       initPromise = null;
       throw err;
@@ -46,10 +50,26 @@ async function migrateColumns() {
   const newCols = {
     proxyPath: { type: DataTypes.TEXT, allowNull: true },
     proxyStatus: { type: DataTypes.STRING(20), allowNull: true, defaultValue: 'none' },
-    previewPath: { type: DataTypes.TEXT, allowNull: true }
+    previewPath: { type: DataTypes.TEXT, allowNull: true },
+    contentHash: { type: DataTypes.STRING(64), allowNull: true }
   };
   for (const [name, def] of Object.entries(newCols)) {
     if (!(name in desc)) await qi.addColumn('Media', name, def);
+  }
+}
+
+/** Calcula el hash SHA-256 de los medios que aún no lo tienen (para el dedup por contenido).
+ *  Se ejecuta en segundo plano al arrancar; no bloquea el inicio. */
+async function backfillMediaHashes() {
+  const { Media } = getModels();
+  const rows = await Media.findAll({ where: { contentHash: null } });
+  for (const row of rows) {
+    try {
+      if (row.storagePath && fs.existsSync(row.storagePath)) {
+        const h = await hashFile(row.storagePath);
+        await row.update({ contentHash: h });
+      }
+    } catch (e) { console.warn('backfill hash error', e); }
   }
 }
 
