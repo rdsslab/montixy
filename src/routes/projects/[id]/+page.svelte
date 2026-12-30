@@ -47,6 +47,9 @@
   let subtitlesCollapsed = $state(false);
   /** Modal de la biblioteca de medios. */
   let mediaModal = $state(false);
+  /** Progreso de la subida de medios (XHR) y aviso dentro del modal. */
+  let upload = $state<{ active: boolean; loaded: number; total: number; count: number } | null>(null);
+  let uploadMsg = $state<{ text: string; kind: 'info' | 'warn' } | null>(null);
   /** Medio cuya pista destino se está eligiendo. `style` posiciona el picker con `fixed`
    *  (escapa del `overflow` de .media-list, que antes lo recortaba). */
   let mediaPicker = $state<{ m: Media; style: string } | null>(null);
@@ -256,19 +259,59 @@
     URL.revokeObjectURL(url);
   }
 
-  async function uploadMedia(e: Event) {
-    const files = (e.currentTarget as HTMLInputElement).files;
-    if (!files?.length) return;
+  // Sube con progreso (XHR.upload.onprogress; fetch no expone progreso de subida).
+  function uploadFiles(newFiles: File[], dupeText: string) {
     const form = new FormData();
-    for (const f of files) form.append('files', f);
-    const res = await fetch('/api/media', { method: 'POST', body: form });
-    if (res.ok) {
-      const created = await res.json();
-      media = [...created, ...media];
-      if (created.some((m: Media) => m.proxyStatus === 'queued' || m.proxyStatus === 'running')) pollProxies();
-      flash(`+${created.length} ${t('media', $lang)}`);
-    } else err = (await res.json().catch(() => ({}))).error || 'Error subiendo';
-    (e.currentTarget as HTMLInputElement).value = '';
+    for (const f of newFiles) form.append('files', f);
+    const total = newFiles.reduce((a, f) => a + f.size, 0);
+    upload = { active: true, loaded: 0, total, count: newFiles.length };
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/media');
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) upload = { active: true, loaded: ev.loaded, total: ev.total || total, count: newFiles.length };
+    };
+    const finish = (fn: () => void) => { upload = null; fn(); };
+    xhr.onload = () => finish(() => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        let created: Media[] = [];
+        try { created = JSON.parse(xhr.responseText); } catch { /* respuesta no JSON */ }
+        media = [...created, ...media];
+        if (created.some((m) => m.proxyStatus === 'queued' || m.proxyStatus === 'running')) pollProxies();
+        uploadMsg = { text: [dupeText, `${created.length} subido(s)`].filter(Boolean).join(' · '), kind: 'info' };
+        flash(`+${created.length} ${t('media', $lang)}`);
+      } else {
+        let msg = 'Error subiendo';
+        try { msg = JSON.parse(xhr.responseText).error || msg; } catch { /* ignore */ }
+        err = msg;
+        if (dupeText) uploadMsg = { text: dupeText, kind: 'warn' };
+      }
+    });
+    xhr.onerror = () => finish(() => { err = 'Error de red subiendo'; });
+    xhr.onabort = () => { upload = null; };
+    xhr.send(form);
+  }
+
+  async function uploadMedia(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const files = Array.from(input.files || []);
+    if (!files.length) return;
+    err = '';
+    input.value = ''; // permite volver a seleccionar los mismos archivos
+    // Detección de duplicados por nombre + tamaño contra la biblioteca COMPLETA del
+    // servidor (no solo la del proyecto). Un hash de contenido sería más robusto pero
+    // demasiado lento en el cliente para videos de varios GB.
+    let library: Media[] = media;
+    try { const r = await fetch('/api/media'); if (r.ok) library = await r.json(); } catch { /* usa media local */ }
+    const existing = new Set(library.map((m) => `${m.originalName}::${m.size}`));
+    const fresh: File[] = [];
+    const dupes: string[] = [];
+    for (const f of files) {
+      if (existing.has(`${f.name}::${f.size}`)) dupes.push(f.name);
+      else fresh.push(f);
+    }
+    const dupeText = dupes.length ? `Omitidos (ya subidos): ${dupes.join(', ')}` : '';
+    if (fresh.length) uploadFiles(fresh, dupeText);
+    else if (dupeText) uploadMsg = { text: dupeText, kind: 'warn' };
   }
 
   async function addToTrack(m: Media, trackId?: string) {
@@ -713,9 +756,22 @@
       </div>
       <p class="muted" style="font-size:12px;margin:0">Los archivos <b>SRT</b> se importan como subtítulos del proyecto (sección Subtítulos), no como clips de la pista SRT. El resto se añade a una pista con ＋.</p>
       <div class="row">
-        <button class="btn secondary" onclick={() => mediaFileInput?.click()}>＋ {t('uploadMedia', $lang)}</button>
+        <button class="btn secondary" disabled={upload?.active} onclick={() => mediaFileInput?.click()}>＋ {t('uploadMedia', $lang)}</button>
         <input type="file" multiple hidden bind:this={mediaFileInput} onchange={uploadMedia} accept="video/*,audio/*,image/*,.srt,.vtt" />
+        <span class="muted" style="font-size:12px">Puedes seleccionar varios archivos a la vez.</span>
       </div>
+      {#if upload?.active}
+        <div class="upload-progress">
+          <progress value={upload.loaded} max={upload.total || 1}></progress>
+          <span class="muted" style="font-size:12px;white-space:nowrap">{upload.count} archivo(s) · {upload.total ? Math.round((upload.loaded / upload.total) * 100) : 0}%</span>
+        </div>
+      {/if}
+      {#if uploadMsg}
+        <p class={uploadMsg.kind === 'warn' ? 'warn' : 'muted'} style="font-size:12px;margin:0">{uploadMsg.text}</p>
+      {/if}
+      {#if err}
+        <p class="error" style="font-size:12px;margin:0">{err}</p>
+      {/if}
       <div class="media-list">
         {#each media as m (m.id)}
           <div class="media-item">
@@ -783,6 +839,9 @@
   .modal { background: #121620; border: 1px solid #2a3244; border-radius: 10px; padding: 18px; width: min(420px, 92vw); display: flex; flex-direction: column; gap: 12px; }
   .media-modal { width: min(640px, 94vw); max-height: 84vh; }
   .media-modal .media-list { max-height: 56vh; }
+  .upload-progress { display: flex; align-items: center; gap: 10px; }
+  .upload-progress progress { flex: 1; height: 10px; }
+  .warn { color: #fbbf24; }
   .modal label { display: grid; gap: 5px; font-size: 13px; }
   .modal label.check { display: flex; align-items: center; gap: 8px; }
   .kind { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 3px; font-size: 10px; font-weight: 700; background: #334155; }
