@@ -1,0 +1,22 @@
+# Dependencias y artefactos (se reinstalan/reconstruyen dentro de la imagen)
+node_modules
+build
+.svelte-kit
+/package
+
+# Secretos y configuración local (la imagen usa variables de entorno)
+.env
+.env.*
+
+# Datos de runtime (se montan como volumen)
+data
+*.db
+*.sqlite
+
+# Logs y OS/editor
+*.log
+npm-debug.log*
+.DS_Store
+.vscode
+.git
+.gitignore

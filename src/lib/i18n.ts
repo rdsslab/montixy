@@ -1,0 +1,150 @@
+import { writable } from 'svelte/store';
+
+export type Lang = 'es' | 'en';
+export const lang = writable<Lang>('es');
+
+const dict = {
+  es: {
+    appName: 'Montixy',
+    login: 'Iniciar sesión',
+    logout: 'Cerrar sesión',
+    username: 'Usuario',
+    password: 'Contraseña',
+    projects: 'Proyectos',
+    newProject: 'Nuevo proyecto',
+    open: 'Abrir',
+    delete: 'Eliminar',
+    save: 'Guardar',
+    saved: 'Guardado',
+    preview: 'Vista previa',
+    timeline: 'Línea de tiempo',
+    subtitles: 'Subtítulos',
+    importSrt: 'Importar SRT',
+    exportSrt: 'Exportar SRT',
+    addSubtitle: 'Añadir subtítulo',
+    addTrack: 'Añadir pista',
+    uploadMedia: 'Subir medios',
+    cut: 'Cortar',
+    copy: 'Copiar',
+    paste: 'Pegar',
+    split: 'Dividir',
+    metadata: 'Metadatos (YouTube Studio)',
+    name: 'Nombre del proyecto',
+    rename: 'Renombrar',
+    title: 'Título',
+    description: 'Descripción',
+    tags: 'Etiquetas (separadas por coma)',
+    thumbnail: 'Miniatura',
+    uploadThumbnail: 'Subir miniatura',
+    generateThumbnail: 'Generar miniatura',
+    export: 'Exportar',
+    presets: 'Formatos de exportación',
+    download: 'Descargar',
+    queued: 'En cola',
+    running: 'Procesando',
+    done: 'Listo',
+    error: 'Error',
+    services: 'Servicios de IA',
+    configure: 'Configurar',
+    disabled: 'Desactivado',
+    active: 'Activo',
+    users: 'Usuarios',
+    tokens: 'Tokens de acceso',
+    createUser: 'Crear usuario',
+    createToken: 'Crear token',
+    revoke: 'Revocar',
+    superadminOnly: 'Solo superadministrador',
+    tokenWarning: 'Copia el token ahora: solo se muestra una vez.',
+    language: 'Idioma',
+    media: 'Medios',
+    offline: 'Sin conexión',
+    subtitleHint: 'Arrastra el bloque para moverlo; arrastra los bordes para ajustar inicio y fin.',
+    play: 'Reproducir',
+    pause: 'Pausar',
+    zoom: 'Zoom',
+    whisper: 'Transcribir (Whisper)',
+    tts: 'Generar voz (TTS)',
+    musicgen: 'Generar música de fondo',
+    generate: 'Generar'
+  },
+  en: {
+    appName: 'Montixy',
+    login: 'Sign in',
+    logout: 'Sign out',
+    username: 'Username',
+    password: 'Password',
+    projects: 'Projects',
+    newProject: 'New project',
+    open: 'Open',
+    delete: 'Delete',
+    save: 'Save',
+    saved: 'Saved',
+    preview: 'Preview',
+    timeline: 'Timeline',
+    subtitles: 'Subtitles',
+    importSrt: 'Import SRT',
+    exportSrt: 'Export SRT',
+    addSubtitle: 'Add subtitle',
+    addTrack: 'Add track',
+    uploadMedia: 'Upload media',
+    cut: 'Cut',
+    copy: 'Copy',
+    paste: 'Paste',
+    split: 'Split',
+    metadata: 'Metadata (YouTube Studio)',
+    name: 'Project name',
+    rename: 'Rename',
+    title: 'Title',
+    description: 'Description',
+    tags: 'Tags (comma separated)',
+    thumbnail: 'Thumbnail',
+    uploadThumbnail: 'Upload thumbnail',
+    generateThumbnail: 'Generate thumbnail',
+    export: 'Export',
+    presets: 'Export formats',
+    download: 'Download',
+    queued: 'Queued',
+    running: 'Rendering',
+    done: 'Ready',
+    error: 'Error',
+    services: 'AI services',
+    configure: 'Configure',
+    disabled: 'Disabled',
+    active: 'Active',
+    users: 'Users',
+    tokens: 'Access tokens',
+    createUser: 'Create user',
+    createToken: 'Create token',
+    revoke: 'Revoke',
+    superadminOnly: 'Superadmin only',
+    tokenWarning: 'Copy the token now: it is shown only once.',
+    language: 'Language',
+    media: 'Media',
+    offline: 'Offline',
+    subtitleHint: 'Drag the block to move it; drag the edges to adjust start and end.',
+    play: 'Play',
+    pause: 'Pause',
+    zoom: 'Zoom',
+    whisper: 'Transcribe (Whisper)',
+    tts: 'Generate speech (TTS)',
+    musicgen: 'Generate background music',
+    generate: 'Generate'
+  }
+} as const;
+
+export type Key = keyof typeof dict.es;
+
+export function t(key: string, current: Lang = 'es'): string {
+  return (dict[current] as Record<string, string>)[key] || key;
+}
+
+export function initLang() {
+  if (typeof localStorage !== 'undefined') {
+    const saved = localStorage.getItem('ve_lang');
+    if (saved === 'es' || saved === 'en') lang.set(saved);
+  }
+  lang.subscribe((v) => {
+    if (typeof localStorage !== 'undefined') localStorage.setItem('ve_lang', v);
+    if (typeof document !== 'undefined') document.documentElement.lang = v;
+  });
+}

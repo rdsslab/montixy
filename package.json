@@ -1,0 +1,45 @@
+{
+	"name": "montixy",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Editor de video multipista self-hosted: PWA + backend Linux + MCP, subtítulos SRT, exportación ffmpeg y servicios de IA bajo demanda.",
+	"type": "module",
+	"imports": {
+		"#lib": "./src/lib/index.js",
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"dev": "vite dev",
+		"build": "vite build",
+		"preview": "vite preview",
+		"prepare": "svelte-kit sync || echo ''",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-auto": "^8.0.1",
+		"@sveltejs/adapter-node": "^6.0.8",
+		"@sveltejs/kit": "^3.2.0",
+		"@sveltejs/vite-plugin-svelte": "^7.3.1",
+		"@types/bcryptjs": "^2.4.6",
+		"@types/busboy": "^1.5.5",
+		"@types/uuid": "^10.0.0",
+		"@vite-pwa/sveltekit": "^2.0.6",
+		"svelte": "^5.57.3",
+		"svelte-check": "^4.7.8",
+		"typescript": "^6.0.3",
+		"vite": "^8.3.8"
+	},
+	"dependencies": {
+		"@modelcontextprotocol/sdk": "^1.32.3",
+		"bcryptjs": "^3.0.3",
+		"busboy": "^1.6.0",
+		"pg": "^8.23.1",
+		"pg-hstore": "^2.3.4",
+		"sequelize": "^6.37.8",
+		"sqlite3": "^6.0.1",
+		"umzug": "^3.8.3",
+		"uuid": "^14.0.3",
+		"zod": "^4.6.7"
+	}
+}

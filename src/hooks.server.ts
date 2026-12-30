@@ -1,0 +1,18 @@
+import { redirect } from '@sveltejs/kit';
+import { initDb } from '$lib/server/db';
+import { getUserFromCookies } from '$lib/server/auth';
+
+const PUBLIC_PATHS = ['/login', '/api/auth/login', '/mcp', '/manifest.webmanifest', '/sw.js', '/icon.svg'];
+
+export const handle = async ({ event, resolve }: { event: import('@sveltejs/kit').RequestEvent; resolve: (event: import('@sveltejs/kit').RequestEvent) => Promise<Response> }) => {
+  await initDb();
+  event.locals.user = await getUserFromCookies(event.cookies);
+
+  const path = event.url.pathname;
+  const isPublic = PUBLIC_PATHS.some((p) => path === p || path.startsWith(p + '/'));
+  if (!isPublic && !event.locals.user) {
+    if (path.startsWith('/api/')) return new Response(JSON.stringify({ error: 'No autorizado' }), { status: 401, headers: { 'content-type': 'application/json' } });
+    throw redirect(302, '/login');
+  }
+  return resolve(event);
+};

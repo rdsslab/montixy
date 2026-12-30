@@ -1,0 +1,42 @@
+services:
+  montixy:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      ORIGIN: ${ORIGIN:-http://localhost:3000}
+      DATA_DIR: /app/data
+      BODY_SIZE_LIMIT: "Infinity"
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeme}
+      SESSION_SECRET: ${SESSION_SECRET:-change-me}
+      # Opcional: Postgres en vez de SQLite
+      # DATABASE_URL: postgres://videoeditor:videoeditor@postgres:5432/videoeditor
+      # MCP_TOKEN: token-remoto-opcional
+      # Servicios IA bajo demanda (vacío = desactivado; también configurables en /settings)
+      # WHISPER_URL: http://127.0.0.1:8080
+      # TTS_URL: http://127.0.0.1:8001
+      # MUSICGEN_URL: http://127.0.0.1:8002
+      WHISPER_URL: ${WHISPER_URL:-}
+      TTS_URL: ${TTS_URL:-}
+      MUSICGEN_URL: ${MUSICGEN_URL:-}
+    volumes:
+      - montixy_data:/app/data
+    restart: unless-stopped
+
+  # Activa este servicio y DATABASE_URL para usar PostgreSQL en lugar de SQLite
+  # postgres:
+  #   image: postgres:16-alpine
+  #   environment:
+  #     POSTGRES_USER: videoeditor
+  #     POSTGRES_PASSWORD: videoeditor
+  #     POSTGRES_DB: videoeditor
+  #   volumes:
+  #     - postgres_data:/var/lib/postgresql/data
+  #   restart: unless-stopped
+
+volumes:
+  montixy_data:

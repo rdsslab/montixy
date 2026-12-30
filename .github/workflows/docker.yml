@@ -1,0 +1,55 @@
+name: Docker Image
+
+# Construye la imagen y la publica en Docker Hub en cada push a `main`
+# (y en tags `v*`). Requiere dos secrets del repositorio:
+#   DOCKERHUB_USERNAME  -> tu usuario de Docker Hub
+#   DOCKERHUB_TOKEN     -> un Access Token de Docker Hub (con permiso Read/Write)
+# Créalos en: Settings → Secrets and variables → Actions, o con:
+#   gh secret set DOCKERHUB_USERNAME --body <tu-usuario>
+#   gh secret set DOCKERHUB_TOKEN    --body <tu-token>
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: montixy
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Docker metadata (tags y labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

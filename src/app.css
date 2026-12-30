@@ -1,0 +1,17 @@
+* { box-sizing: border-box; }
+h1, h2, h3 { margin: 0 0 12px; }
+h1 { font-size: 22px; }
+h2 { font-size: 16px; color: #cbd5e1; }
+input, textarea, select { background: #10151f; color: #e5e7eb; border: 1px solid #334155; border-radius: 5px; padding: 7px 9px; font: inherit; font-size: 13px; }
+input:focus, textarea:focus { outline: 1px solid #3b82f6; border-color: #3b82f6; }
+label { font-size: 13px; color: #aab4c8; }
+.btn { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; font-size: 13px; text-decoration: none; display: inline-block; }
+.btn:hover { background: #1d4ed8; }
+.btn.secondary { background: #273247; border: 1px solid #3b4760; }
+.btn.danger { background: #7f1d1d; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.card { background: #141925; border: 1px solid #273043; border-radius: 10px; padding: 16px; }
+.grid { display: grid; gap: 14px; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.muted { color: #8b95ad; font-size: 12px; }
+.error { color: #fca5a5; font-size: 13px; }
