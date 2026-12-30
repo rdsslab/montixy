@@ -1,7 +1,8 @@
 FROM node:22-bookworm-slim
 
+# ffprobe NO es un paquete aparte en Debian: viene incluido con ffmpeg.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg ffprobe ca-certificates python3 make g++ \
+    ffmpeg ca-certificates python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
