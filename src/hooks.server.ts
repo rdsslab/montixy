@@ -1,12 +1,14 @@
 import { redirect } from '@sveltejs/kit';
 import { initDb } from '$lib/server/db';
-import { getUserFromCookies } from '$lib/server/auth';
+import { getUserFromCookies, getUserFromBearer } from '$lib/server/auth';
 
 const PUBLIC_PATHS = ['/login', '/api/auth/login', '/mcp', '/manifest.webmanifest', '/sw.js', '/icon.svg'];
 
 export const handle = async ({ event, resolve }: { event: import('@sveltejs/kit').RequestEvent; resolve: (event: import('@sveltejs/kit').RequestEvent) => Promise<Response> }) => {
   await initDb();
-  event.locals.user = await getUserFromCookies(event.cookies);
+  // Sesión por cookie O token de API (Authorization: Bearer). Sin esto, el guard de abajo
+  // rechazaría toda petición /api con token antes de que requireApiUser pudiera usarlo.
+  event.locals.user = (await getUserFromCookies(event.cookies)) || (await getUserFromBearer(event.request.headers.get('authorization')));
 
   const path = event.url.pathname;
   const isPublic = PUBLIC_PATHS.some((p) => path === p || path.startsWith(p + '/'));
