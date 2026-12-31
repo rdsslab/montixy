@@ -12,6 +12,7 @@ import { enqueueExport } from '../exportQueue';
 import { recalcProjectDuration } from '../projectDuration';
 import { getServices } from '../services';
 import { generateMusic, generateTts, transcribeWithWhisper, generateTtsFromSubtitlesMedia } from '../services/clients';
+import { uploadMediaFromPath, uploadMediaFromUrl, uploadMediaFromBase64 } from '../mediaStore';
 import { APP_VERSION } from '$lib/version';
 
 export type McpActor = { userId: string; username: string };
@@ -162,6 +163,28 @@ export async function createMcpServer(actor: McpActor) {
       const p = await Project.findByPk(projectId);
       await p!.update({ thumbnailPath: thumbPath });
       return ok({ thumbnailPath: thumbPath, url: `/media/${thumbPath}` });
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool('upload_media', {
+    description: 'Sube un archivo de medios al servidor para usarlo en el editor (p. ej. luego en add_clip). Indica UNA sola fuente, por esta prioridad: path (ruta local del archivo en el filesystem donde corre el servidor —útil cuando el agente y el servidor comparten disco—), url (http/https de la que descargarlo) o base64 (contenido inline, requiere filename). El archivo se guarda como medio: se sondea duración/resolución, se genera miniatura en video/imagen grande y se encola proxy si procede. Si ya existe un medio con el mismo contenido (mismo SHA-256), NO se duplica y se devuelve { duplicate }. Devuelve { media } con el medio creado (incluye id) o { duplicate }. Opcional: filename (nombre visible) y mimeType.',
+    inputSchema: {
+      path: z.string().min(1).optional().describe('Ruta local del archivo en el filesystem del servidor (debe ser accesible desde donde corre Montixy)'),
+      url: z.string().url().optional().describe('URL http/https de la que descargar el archivo'),
+      base64: z.string().min(1).optional().describe('Contenido del archivo en base64 (admite data URL). Para archivos pequeños o cuando el agente ya tiene el contenido'),
+      filename: z.string().optional().describe('Nombre visible del archivo (obligatorio con base64; opcional con path/url)'),
+      mimeType: z.string().optional().describe('Tipo MIME (opcional; se deduce de la extensión/URL/cabecera si se omite)')
+    }
+  }, async ({ path: sourcePath, url, base64, filename, mimeType }) => {
+    try {
+      const provided = [sourcePath, url, base64].filter((v) => v !== undefined && v !== '').length;
+      if (provided !== 1) throw new Error('Indica una única fuente: path, url o base64');
+      let result;
+      if (sourcePath) result = await uploadMediaFromPath(actor.userId, sourcePath, filename, mimeType);
+      else if (url) result = await uploadMediaFromUrl(actor.userId, url, filename, mimeType);
+      else result = await uploadMediaFromBase64(actor.userId, base64 as string, filename || '', mimeType);
+      if (result.duplicate) return ok({ duplicate: result.duplicate, message: `Ya existe un medio con el mismo contenido: ${result.duplicate}. No se duplicó.` });
+      return ok({ media: result.media });
     } catch (e) { return fail(e); }
   });
 
