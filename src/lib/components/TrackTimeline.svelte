@@ -23,7 +23,10 @@
     onAddTrack = () => {},
     onEditTrack = (_id: string) => {},
     collapsed = false,
-    onToggleCollapse = () => {}
+    onToggleCollapse = () => {},
+    onEditStart = () => {},
+    onEditCommit = () => {},
+    onEditCancel = () => {}
   }: {
     tracks: Track[]; clips: Clip[]; mediaMap: Record<string, Media>; duration: number; currentSec: number;
     selectedClipId: string | null; t?: (k: string) => string;
@@ -32,9 +35,12 @@
     onEditTrack?: (trackId: string) => void;
     collapsed?: boolean;
     onToggleCollapse?: () => void;
+    onEditStart?: () => void;
+    onEditCommit?: () => void;
+    onEditCancel?: () => void;
   } = $props();
 
-  let drag = $state<{ id: string; mode: 'move' | 'start' | 'end'; originX: number; origStart: number; origIn: number; origOut: number; origTrackId: string } | null>(null);
+  let drag = $state<{ id: string; mode: 'move' | 'start' | 'end'; originX: number; origStart: number; origIn: number; origOut: number; origTrackId: string; moved: boolean } | null>(null);
   let addTrackMenu = $state(false);
   /** Zoom propio de esta timeline (porcentaje 10–200, independiente del de subtítulos). */
   let zoomPct = $state(100);
@@ -60,7 +66,8 @@
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     selectedClipId = clip.id;
-    drag = { id: clip.id, mode, originX: e.clientX, origStart: clip.timelineStart, origIn: clip.trimIn, origOut: clip.trimOut, origTrackId: clip.trackId };
+    onEditStart(); // captura el estado previo para undo (se confirma solo si hubo cambio real)
+    drag = { id: clip.id, mode, originX: e.clientX, origStart: clip.timelineStart, origIn: clip.trimIn, origOut: clip.trimOut, origTrackId: clip.trackId, moved: false };
   }
 
   function onPointerMove(e: PointerEvent) {
@@ -76,6 +83,7 @@
     } else {
       clip.trimOut = Math.max(clip.trimIn + 0.1, drag.origOut + ds);
     }
+    if (ds !== 0) drag.moved = true;
     clips = [...clips];
   }
 
@@ -83,33 +91,43 @@
     if (!drag) return;
     const id = drag.id;
     const clip = clips.find((c) => c.id === id);
+    const wasMoved = drag.moved;
     drag = null;
     if (clip) {
       const track = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-track-id]')?.getAttribute('data-track-id');
-      if (track && track !== clip.trackId) clip.trackId = track;
+      const trackChanged = !!track && track !== clip.trackId;
+      if (trackChanged) clip.trackId = track!;
       fetch(`/api/clips/${id}`, {
         method: 'PATCH', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ trackId: clip.trackId, timelineStart: clip.timelineStart, trimIn: clip.trimIn, trimOut: clip.trimOut })
       }).catch(() => {});
+      if (wasMoved || trackChanged) onEditCommit();
+      else onEditCancel();
+    } else {
+      onEditCancel();
     }
   }
 
   function toggleTrack(track: Track, field: 'muted' | 'hidden') {
+    onEditStart();
     track[field] = !track[field];
     tracks = [...tracks];
     fetch(`/api/tracks/${track.id}`, {
       method: 'PATCH', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ [field]: track[field] })
     }).catch(() => {});
+    onEditCommit();
   }
 
   function changeVolume(clip: Clip, e: Event) {
+    onEditStart();
     clip.volume = Number((e.currentTarget as HTMLInputElement).value);
     clips = [...clips];
     fetch(`/api/clips/${clip.id}`, {
       method: 'PATCH', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ volume: clip.volume })
     }).catch(() => {});
+    onEditCommit();
   }
 </script>
 

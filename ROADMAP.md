@@ -36,8 +36,9 @@ Convención: `[x]` completado y verificado · `[~]` implementado, pendiente de v
 - [ ] Keyframes/miniaturas de clips en la línea de tiempo (strip de frames con ffmpeg).
 - [ ] Ajustes de posición/escala/opacidad por clip en el visor y transforms animados (zoom/pan).
 - [ ] Editor de texto/generador de títulos y transiciones entre clips.
-- [ ] Undo/redo y atajos de teclado completos (J/K/L, I/O, Delete, Ctrl+Z/Y).
-- [ ] Guardado automático (debounce) de pistas/clips/subtítulos con indicador de estado.
+- [x] Undo/redo por snapshots (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z) con endpoint `restore` que recrea el contenido remapeando ids.
+- [x] Atajos de teclado en el editor: Espacio (play/pausa), ←/→ (±1 s), J/L (±5 s), K (pausa), Supr/Backspace (borrar clip). *(I/O pendiente: aún no existe la función marcar in/out.)*
+- [x] Guardado automático (debounce 800 ms) de subtítulos con indicador de estado (Guardando…/✓ Guardado/Error). Clips y pistas ya persisten al instante en cada mutación.
 
 ## 3. Subtítulos
 
@@ -63,7 +64,8 @@ Convención: `[x]` completado y verificado · `[~]` implementado, pendiente de v
 - [x] Migración idempotente de columnas `proxy_path`/`proxy_status`/`preview_path` en SQLite/Postgres (aplicada a `data/app.db`).
 - [x] Miniaturas reducidas para imágenes de gran resolución en el visor.
 - [ ] Caché de segmentos HLS/DASH para reproducción adaptativa en proyectos muy largos.
-- [ ] Indicador de progreso de subida por archivo (XHR/fetch upload stream) y reanudación de subidas (chunked/tus).
+- [x] Indicador de progreso de subida por archivo (XHR con `upload.onprogress`, barra + % en el modal de Medios).
+- [ ] Reanudación de subidas (chunked/tus) para archivos muy grandes que fallen a mitad.
 - [ ] Límite de tamaño configurable y aviso antes de subir archivos > umbral.
 
 ## 6. Servicios de IA (bajo demanda) y adaptadores reales
@@ -121,3 +123,4 @@ Los tres contenedores ya están en ejecución en esta máquina:
 - **2026-12-30 (IA)**: Fix del botón "Generar" del panel de IA que "no hacía nada": los botón estaba `disabled` en silencio mientras faltaba el campo obligatorio. Ahora valida y muestra mensaje claro, y `call()` añade `catch`. Diagnóstico descartó fallo de backend (TTS generó 201 vía curl y navegador). Limpiados artefactos de prueba y corregida la duración obsoleta de OBS2 en BD (1191,96 → 790,8).
 - **2026-12-30 (PWA/service worker)**: Corregido `TypeError: Failed to execute 'clone' on 'Response': Response body is already used` en `static/sw.js`. El `res.clone()` se llamaba dentro del `.then()` asíncrono de `caches.open()`, lo que ocurría después de que la página ya hubiera leído el cuerpo (`res.json()`); ahora se clona de forma síncrona (`cacheResponse`) antes de devolver la respuesta. Subida la caché a `videoeditor-v2`. Verificado con Playwright: SW `activated`, la caché ya contiene `/api/projects` y `/api/presets` (antes no se guardaban), TTS genera sin errores de consola.
 - **2026-12-30 (IA + UI)**: (1) Panel de IA rediseñado: TTS/música/Whisper ya no autoguardan; el resultado se muestra con preview y botones **Descargar** y **Agregar a medios/subtítulos** (la API web devuelve data URL con `embed:true`; MCP sigue guardando el medio). (2) Barra de progreso indeterminada + segundos transcurridos (los contenedores no dan % real). (3) Fix del picker "Añadir a pista" truncado por el `overflow` de `.media-list`: ahora `position:fixed` con volteo y cierre automático. Todo verificado con Playwright (TTS no autoguarda 16→16, al agregar 16→17; Whisper muestra Descargar SRT + Agregar; picker 373/373 px visible). `npm run check`/`build` sin errores.
+- **2026-12-30 (historial + autoguardado + atajos)**: (1) **Undo/redo** por snapshots del contenido editable con tope de 50 pasos; se persiste vía un nuevo endpoint `POST /api/projects/[id]/restore` que borra y recrea pistas/clips/subtítulos remapeando los `trackId`, y el cliente recarga con `load()`. Captura antes de cada mutación (añadir/borrar/dividir/pegar clip, crear/borrar/editar pista, importar SRT, editar tiempos/texto de cues). El arrastre de clips, mute/hidden y volumen usan un mecanismo diferido (`editStart/editCommit/editCancel`) que solo crea un paso si hubo cambio real (evita pasos vacíos al clicar para seleccionar). (2) **Atajos de teclado** en la pestaña editor: Espacio (play/pausa), ←/→ (±1 s), J/L (±5 s), K (pausa), Supr/Backspace (borrar clip), Ctrl+Z/Ctrl+Y/Ctrl+Shift+Z (deshacer/rehacer); con guardas para no interferir al escribir en inputs/textareas ni con modales abiertos. (3) **Autoguardado** de subtítulos con debounce de 800 ms y comparación contra el último estado persistido (`lastSavedKey`) para no entrar en bucle con la respuesta del PUT; indicador de estado junto al título (Guardando…/✓ Guardado/Error). Verificado con Playwright: editar un cue autoguarda sin pulsar Guardar, Ctrl+Z revierte y Ctrl+Y reaplica, sin errores de consola. `npm run check`/`build` sin errores.

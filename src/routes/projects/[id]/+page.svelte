@@ -24,6 +24,27 @@
   let exports = $state<ExportJob[]>([]);
   let presets = $state<{ id: string; label: string; description: string; format: string }[]>([]);
 
+  /** Autoguardado de subtítulos (debounce). `lastSavedKey` guarda el estado persistido para
+   *  no volver a guardar lo que ya está en el servidor (evita bucles con la respuesta del PUT). */
+  let saveStatus = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastSavedKey = '';
+  let autoSaveReady = false;
+  function subtitlesKey(list: SubtitleCue[]): string {
+    return JSON.stringify(list.map((s) => [s.id ?? '', s.startMs, s.endMs, s.text]));
+  }
+
+  /** Undo/redo por snapshots del contenido editable. Se persiste vía POST /restore + load(). */
+  type Snap = {
+    tracks: { id: string; kind: string; name: string; muted?: boolean; hidden?: boolean; position: number }[];
+    clips: { id?: string; trackId: string; mediaId: string | null; name: string; timelineStart: number; trimIn: number; trimOut: number; volume?: number; opacity?: number }[];
+    subtitles: { startMs: number; endMs: number; text: string; order: number }[];
+  };
+  let undoStack = $state<Snap[]>([]);
+  let redoStack = $state<Snap[]>([]);
+  let busyRestore = $state(false);
+  const MAX_HISTORY = 50;
+
   let tab = $state<'editor' | 'metadata' | 'export' | 'ai'>('editor');
   let currentSec = $state(0);
   let playing = $state(false);
@@ -98,6 +119,8 @@
     clips = d.clips;
     media = d.media;
     subtitles = d.subtitles.map((s: SubtitleCue) => ({ id: s.id, startMs: s.startMs, endMs: s.endMs, text: s.text }));
+    lastSavedKey = subtitlesKey(subtitles);
+    autoSaveReady = true;
     exports = d.exports;
     if (!selectedTrackId && tracks.length) selectedTrackId = tracks[0].id;
     if (media.some((m) => m.proxyStatus === 'queued' || m.proxyStatus === 'running')) pollProxies();
@@ -215,13 +238,121 @@
   function flash(text: string) { msg = text; setTimeout(() => (msg = ''), 2500); }
 
   async function saveSubtitles() {
+    if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
+    saveStatus = 'saving';
     const res = await fetch(`/api/projects/${projectId}/subtitles`, {
       method: 'PUT', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ subtitles })
     });
-    if (res.ok) { const d = await res.json(); subtitles = d.subtitles.map((s: SubtitleCue) => ({ id: s.id, startMs: s.startMs, endMs: s.endMs, text: s.text })); flash(t('saved', $lang)); }
-    else err = (await res.json().catch(() => ({}))).error || 'Error';
+    if (res.ok) {
+      const d = await res.json();
+      subtitles = d.subtitles.map((s: SubtitleCue) => ({ id: s.id, startMs: s.startMs, endMs: s.endMs, text: s.text }));
+      lastSavedKey = subtitlesKey(subtitles);
+      saveStatus = 'saved';
+      setTimeout(() => { if (saveStatus === 'saved') saveStatus = 'idle'; }, 2000);
+    } else {
+      saveStatus = 'error';
+      err = (await res.json().catch(() => ({}))).error || 'Error';
+    }
     return res.ok;
+  }
+
+  function scheduleAutoSave() {
+    if (!autoSaveReady) return;
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      if (subtitlesKey(subtitles) !== lastSavedKey) saveSubtitles();
+    }, 800);
+  }
+
+  // Autoguardado: guarda ~0,8 s después del último cambio de subtítulos (si difiere del servidor).
+  $effect(() => {
+    const key = subtitlesKey(subtitles);
+    if (!autoSaveReady || key === lastSavedKey) return;
+    scheduleAutoSave();
+  });
+
+  /** Snapshot del contenido editable (con ids, para remapear en el restore). */
+  function snapshot(): Snap {
+    return {
+      tracks: tracks.map((t, i) => ({ id: t.id, kind: t.kind, name: t.name, muted: t.muted, hidden: t.hidden, position: i })),
+      clips: clips.map((c) => ({ id: c.id, trackId: c.trackId, mediaId: c.mediaId, name: c.name, timelineStart: c.timelineStart, trimIn: c.trimIn, trimOut: c.trimOut, volume: c.volume, opacity: c.opacity })),
+      subtitles: subtitles.map((s, i) => ({ startMs: s.startMs, endMs: s.endMs, text: s.text, order: i }))
+    };
+  }
+
+  /** Llama ANTES de cada mutación: guarda el estado previo en undoStack y limpia redo. */
+  function pushHistory() {
+    undoStack.push(snapshot());
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    redoStack = [];
+  }
+
+  /** Edición diferida (drag/mute en TrackTimeline): captura al inicio y confirma al soltar
+   *  solo si hubo cambio real, para no llenar el undo con pasos vacíos al clicar para seleccionar. */
+  let pendingSnap: Snap | null = null;
+  function editStart() { pendingSnap = snapshot(); }
+  function editCommit() {
+    if (!pendingSnap) return;
+    undoStack.push(pendingSnap);
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    redoStack = [];
+    pendingSnap = null;
+  }
+  function editCancel() { pendingSnap = null; }
+
+  /** Atajos de teclado (solo en la pestaña editor, sin modales abiertos ni mientras se escribe).
+   *  Espacio=play/pausa · ←/→=±1s · J/L=±5s · K=pausa · Supr=borrar clip · Ctrl+Z/Y=deshacer/rehacer. */
+  function onKeydown(e: KeyboardEvent) {
+    if (tab !== 'editor' || mediaModal || editingTrack) return;
+    const el = e.target as HTMLElement | null;
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
+      else if (k === 'y') { e.preventDefault(); redo(); }
+      return;
+    }
+    switch (e.key) {
+      case ' ': e.preventDefault(); togglePlay(); break;
+      case 'ArrowLeft': e.preventDefault(); seek(currentSec - 1); break;
+      case 'ArrowRight': e.preventDefault(); seek(currentSec + 1); break;
+      case 'j': case 'J': e.preventDefault(); seek(currentSec - 5); break;
+      case 'l': case 'L': e.preventDefault(); seek(currentSec + 5); break;
+      case 'k': case 'K': e.preventDefault(); if (playing) togglePlay(); break;
+      case 'Delete': case 'Backspace': e.preventDefault(); if (selectedClipId) deleteClip(); break;
+    }
+  }
+
+  async function applySnapshot(snap: Snap) {
+    const res = await fetch(`/api/projects/${projectId}/restore`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(snap)
+    });
+    if (res.ok) await load();
+    else err = (await res.json().catch(() => ({}))).error || 'No se pudo deshacer';
+  }
+
+  async function undo() {
+    if (!undoStack.length || busyRestore) return;
+    busyRestore = true;
+    try {
+      const snap = undoStack.pop()!;
+      redoStack.push(snapshot());
+      if (redoStack.length > MAX_HISTORY) redoStack.shift();
+      await applySnapshot(snap);
+    } finally { busyRestore = false; }
+  }
+
+  async function redo() {
+    if (!redoStack.length || busyRestore) return;
+    busyRestore = true;
+    try {
+      const snap = redoStack.pop()!;
+      undoStack.push(snapshot());
+      if (undoStack.length > MAX_HISTORY) undoStack.shift();
+      await applySnapshot(snap);
+    } finally { busyRestore = false; }
   }
 
   async function saveMetadata() {
@@ -239,6 +370,7 @@
   async function importSrtText(content: string): Promise<number> {
     const cues = parseSrt(content);
     if (!cues.length) { err = 'SRT vacío o inválido'; return 0; }
+    pushHistory();
     subtitles = cues;
     await saveSubtitles();
     return cues.length;
@@ -340,6 +472,7 @@
       return;
     }
     err = '';
+    pushHistory();
     const dur = m.duration > 0 ? m.duration : 5;
     const res = await fetch(`/api/projects/${projectId}/clips`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -350,6 +483,7 @@
   }
 
   async function addTrack(kind: Track['kind']) {
+    pushHistory();
     const res = await fetch(`/api/projects/${projectId}/tracks`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind })
     });
@@ -368,6 +502,7 @@
     const tr = editingTrack;
     if (!tr) return;
     if (!trackForm.name.trim()) { err = 'El nombre no puede estar vacío'; return; }
+    pushHistory();
     const res = await fetch(`/api/tracks/${tr.id}`, {
       method: 'PATCH', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: trackForm.name.trim(), kind: trackForm.kind, muted: trackForm.muted, hidden: trackForm.hidden })
@@ -385,7 +520,8 @@
   async function removeEditingTrack() {
     const tr = editingTrack;
     if (!tr) return;
-    if (!confirm(`¿Eliminar la pista "${tr.name}" y todos sus clips? Esta acción no se puede deshacer.`)) return;
+    if (!confirm(`¿Eliminar la pista "${tr.name}" y todos sus clips?`)) return;
+    pushHistory();
     const res = await fetch(`/api/tracks/${tr.id}`, { method: 'DELETE' });
     if (res.ok) {
       tracks = tracks.filter((x) => x.id !== tr.id);
@@ -446,6 +582,7 @@
 
   async function pasteClip() {
     if (!clipboard) return;
+    pushHistory();
     const { clip, cut } = clipboard;
     const res = await fetch(`/api/projects/${projectId}/clips`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -460,6 +597,7 @@
   async function deleteClip() {
     const c = selectedClip();
     if (!c) return;
+    pushHistory();
     await fetch(`/api/clips/${c.id}`, { method: 'DELETE' });
     clips = clips.filter((x) => x.id !== c.id);
     selectedClipId = null;
@@ -468,6 +606,7 @@
   async function splitAtPlayhead() {
     const c = selectedClip() || clips.find((c) => c.timelineStart <= currentSec && currentSec < c.timelineStart + (c.trimOut - c.trimIn));
     if (!c) return;
+    pushHistory();
     const res = await fetch(`/api/clips/${c.id}`, {
       method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ splitAt: currentSec })
     });
@@ -549,6 +688,7 @@
 </script>
 
 <svelte:head><title>{project?.title || project?.name || 'Editor'} · {t('appName', $lang)}</title></svelte:head>
+<svelte:window onkeydown={onKeydown} />
 
 <div class="editor">
   <div class="top">
@@ -626,6 +766,9 @@
         onEditTrack={editTrack}
         collapsed={timelineCollapsed}
         onToggleCollapse={toggleTimeline}
+        onEditStart={editStart}
+        onEditCommit={editCommit}
+        onEditCancel={editCancel}
       />
     </div>
 
@@ -635,6 +778,9 @@
         <h2 style="margin:0;display:flex;align-items:center;gap:8px">
           <button class="collapse-btn" onclick={toggleSubtitles} title={subtitlesCollapsed ? 'Mostrar subtítulos' : 'Ocultar subtítulos'} aria-expanded={!subtitlesCollapsed}>{subtitlesCollapsed ? '▸' : '▾'}</button>
           📝 {t('subtitles', $lang)} ({subtitles.length})
+          {#if saveStatus !== 'idle'}
+            <span class="save-status {saveStatus}">{saveStatus === 'saving' ? 'Guardando…' : saveStatus === 'saved' ? '✓ Guardado' : 'Error al guardar'}</span>
+          {/if}
         </h2>
         {#if !subtitlesCollapsed}
           <div class="row">
@@ -651,11 +797,11 @@
           {#each subtitles as c, i (c.id ?? i)}
             <div class="cue-row{(currentMs >= c.startMs && currentMs <= c.endMs) ? ' active' : ''}" onclick={() => seek(c.startMs / 1000)} role="presentation">
               <span class="idx">{i + 1}</span>
-              <input class="time" value={fmt(c.startMs)} onchange={(e) => { c.startMs = Math.max(0, Math.min(c.endMs - 100, parseTime(e.currentTarget.value))); subtitles = [...subtitles]; }} />
+              <input class="time" value={fmt(c.startMs)} onchange={(e) => { pushHistory(); c.startMs = Math.max(0, Math.min(c.endMs - 100, parseTime(e.currentTarget.value))); subtitles = [...subtitles]; }} />
               <span>→</span>
-              <input class="time" value={fmt(c.endMs)} onchange={(e) => { c.endMs = Math.max(c.startMs + 100, parseTime(e.currentTarget.value)); subtitles = [...subtitles]; }} />
-              <textarea rows="1" bind:value={c.text}></textarea>
-              <button class="mini danger" onclick={() => (subtitles = subtitles.filter((_, j) => j !== i))}>✕</button>
+              <input class="time" value={fmt(c.endMs)} onchange={(e) => { pushHistory(); c.endMs = Math.max(c.startMs + 100, parseTime(e.currentTarget.value)); subtitles = [...subtitles]; }} />
+              <textarea rows="1" bind:value={c.text} onfocus={pushHistory}></textarea>
+              <button class="mini danger" onclick={() => { pushHistory(); subtitles = subtitles.filter((_, j) => j !== i); }}>✕</button>
             </div>
           {/each}
         </div>
@@ -852,6 +998,10 @@
   .upload-progress { display: flex; align-items: center; gap: 10px; }
   .upload-progress progress { flex: 1; height: 10px; }
   .warn { color: #fbbf24; }
+  .save-status { font-size: 11px; font-weight: 600; }
+  .save-status.saving { color: #93c5fd; }
+  .save-status.saved { color: #86efac; }
+  .save-status.error { color: #fca5a5; }
   .modal label { display: grid; gap: 5px; font-size: 13px; }
   .modal label.check { display: flex; align-items: center; gap: 8px; }
   .kind { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 3px; font-size: 10px; font-weight: 700; background: #334155; }
