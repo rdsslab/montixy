@@ -34,7 +34,7 @@ function targetStoragePath(originalName: string): string {
 
 /** Finaliza un archivo ya escrito en disco: hash + dedup por contenido, sonda de duración/resolución,
  *  miniatura (video / imagen grande), fila Media y proxy si procede. Espeja al endpoint web de subida. */
-async function finalizeMedia(ownerId: string, storagePath: string, originalName: string, mimeType: string): Promise<MediaUploadResult> {
+export async function finalizeMedia(ownerId: string, storagePath: string, originalName: string, mimeType: string): Promise<MediaUploadResult> {
   const { Media } = getModels();
   const size = fs.statSync(storagePath).size;
   if (!size) { try { fs.unlinkSync(storagePath); } catch { /* ignore */ } throw new Error('El archivo está vacío'); }
