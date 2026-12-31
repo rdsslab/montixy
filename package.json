@@ -1,6 +1,6 @@
 {
 	"name": "montixy",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"private": true,
 	"description": "Editor de video multipista self-hosted: PWA + backend Linux + MCP, subtítulos SRT, exportación ffmpeg y servicios de IA bajo demanda.",
 	"type": "module",

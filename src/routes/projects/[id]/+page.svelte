@@ -89,6 +89,12 @@
   let ttsResult = $state<TtsResult | null>(null);
   let ttsAdding = $state(false);
   let ttsPollTimer: ReturnType<typeof setInterval> | null = null;
+  /** Modal de parámetros de la generación de audio + formulario. */
+  let ttsModal = $state(false);
+  let ttsVoice = $state('');
+  let ttsLang = $state('');
+  let ttsSpeed = $state<number | ''>('');
+  let ttsPct = $derived(ttsTotal > 0 ? Math.min(100, Math.round((ttsDone / ttsTotal) * 100)) : 0);
 
   let currentMs = $derived(Math.round(currentSec * 1000));
   let mediaMap = $derived(Object.fromEntries(media.map((m) => [m.id, m])) as Record<string, Media>);
@@ -413,11 +419,25 @@
     } catch { /* sin servicio disponible */ }
   }
 
+  function openTtsModal() {
+    ttsError = '';
+    ttsModal = true;
+  }
+
+  function confirmTtsGeneration() {
+    ttsModal = false;
+    void generateSubtitleAudio();
+  }
+
   async function generateSubtitleAudio() {
     ttsError = ''; ttsResult = null; ttsBusy = true; ttsDone = 0; ttsTotal = 0;
+    const body: Record<string, unknown> = {};
+    if (ttsVoice) body.voice = ttsVoice;
+    if (ttsLang) body.language = ttsLang;
+    if (ttsSpeed !== '') body.speed = Number(ttsSpeed);
     try {
       const res = await fetch(`/api/projects/${projectId}/tts`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({})
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) { ttsError = j.error || 'Error al iniciar la generación'; ttsBusy = false; return; }
@@ -874,7 +894,7 @@
             <button class="btn secondary" onclick={downloadSrt}>{t('exportSrt', $lang)}</button>
             <button class="btn" onclick={saveSubtitles}>{t('save', $lang)}</button>
             {#if ttsEnabled}
-              <button class="btn secondary" disabled={ttsBusy} onclick={generateSubtitleAudio} title="Genera un único audio con cada frase sonando en su tiempo (TTS)">🔊 {t('genAudio', $lang)}</button>
+              <button class="btn secondary" disabled={ttsBusy} onclick={openTtsModal} title="Genera un único audio con cada frase sonando en su tiempo (TTS)">{ttsBusy ? `Generando… ${ttsPct}%` : `🔊 ${t('genAudio', $lang)}`}</button>
             {/if}
           </div>
         {/if}
@@ -895,12 +915,6 @@
         </div>
 
         {#if ttsEnabled}
-          {#if ttsBusy}
-            <div class="tts-progress">
-              <progress value={ttsTotal ? ttsDone / ttsTotal : 0} max="1"></progress>
-              <span class="muted">Generando audio… frase {ttsDone} de {ttsTotal || '…'}</span>
-            </div>
-          {/if}
           {#if ttsError}<p class="error" style="margin:8px 0 0">{ttsError}</p>{/if}
           {#if ttsResult}
             <div class="tts-result">
@@ -1025,6 +1039,39 @@
   </div>
 {/if}
 
+<!-- Modal de parámetros de generación de audio (TTS desde subtítulos) -->
+{#if ttsModal}
+  <div class="modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) ttsModal = false; }} onkeydown={(e) => { if (e.key === 'Escape') ttsModal = false; }} tabindex="-1">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Generar audio desde subtítulos" tabindex="-1">
+      <h3 style="margin:0">🔊 Generar audio desde subtítulos</h3>
+      <p class="muted" style="font-size:12px;margin:0">Se genera un único audio con cada frase sonando en su tiempo. Si una frase no cabe en su hueco, se acelerará para encajar y se listará para revisión.</p>
+      <label>Voz
+        <select bind:value={ttsVoice}>
+          <option value="">Predeterminada</option>
+          <option value="M1">M1</option><option value="M2">M2</option><option value="M3">M3</option><option value="M4">M4</option><option value="M5">M5</option>
+          <option value="F1">F1</option><option value="F2">F2</option><option value="F3">F3</option><option value="F4">F4</option><option value="F5">F5</option>
+        </select>
+      </label>
+      <label>Idioma
+        <select bind:value={ttsLang}>
+          <option value="">Predeterminado</option>
+          <option value="es">Español</option>
+          <option value="en">English</option>
+          <option value="fr">Français</option>
+          <option value="pt">Português</option>
+        </select>
+      </label>
+      <label>Velocidad (1 = normal)
+        <input type="number" min="0.7" max="2" step="0.05" placeholder="auto" bind:value={ttsSpeed} />
+      </label>
+      <div class="row" style="gap:8px;margin-top:6px">
+        <button class="btn" onclick={confirmTtsGeneration}>Aceptar</button>
+        <button class="btn secondary" onclick={() => (ttsModal = false)}>Cancelar</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <!-- Modal de biblioteca de medios -->
 {#if mediaModal}
   <div class="modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) mediaModal = false; }} onkeydown={(e) => { if (e.key === 'Escape') mediaModal = false; }} tabindex="-1">
@@ -1125,8 +1172,6 @@
   .save-status.saving { color: #93c5fd; }
   .save-status.saved { color: #86efac; }
   .save-status.error { color: #fca5a5; }
-  .tts-progress { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
-  .tts-progress progress { flex: 1; height: 10px; }
   .tts-result { margin-top: 12px; border: 1px solid #2a3244; border-radius: 8px; padding: 12px; background: #10151f; display: flex; flex-direction: column; gap: 8px; }
   .tts-result audio { border-radius: 6px; }
   .tts-adjust { border-top: 1px solid #2a3244; margin-top: 4px; padding-top: 4px; }

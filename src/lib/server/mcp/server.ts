@@ -11,7 +11,7 @@ import { EXPORT_PRESETS, extractThumbnail, probeMedia } from '../ffmpeg';
 import { enqueueExport } from '../exportQueue';
 import { recalcProjectDuration } from '../projectDuration';
 import { getServices } from '../services';
-import { generateMusic, generateTts, transcribeWithWhisper } from '../services/clients';
+import { generateMusic, generateTts, transcribeWithWhisper, generateTtsFromSubtitlesMedia } from '../services/clients';
 import { APP_VERSION } from '$lib/version';
 
 export type McpActor = { userId: string; username: string };
@@ -108,6 +108,18 @@ export async function createMcpServer(actor: McpActor) {
       const p = await projectForActor(projectId, actor);
       await p.update(fields);
       return ok(p);
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool('delete_project', {
+    description: 'Elimina un proyecto y todo su contenido (pistas, clips, subtítulos y exportaciones) de forma permanente e irreversible. Requiere projectId (UUID). Devuelve { deleted: projectId }.',
+    inputSchema: { projectId: z.string().uuid().describe('UUID del proyecto a eliminar') }
+  }, async ({ projectId }) => {
+    try {
+      await projectForActor(projectId, actor);
+      const { Project } = getModels();
+      await Project.destroy({ where: { id: projectId, ownerId: actor.userId } });
+      return ok({ deleted: projectId });
     } catch (e) { return fail(e); }
   });
 
@@ -217,6 +229,41 @@ export async function createMcpServer(actor: McpActor) {
     } catch (e) { return fail(e); }
   });
 
+  server.registerTool('add_subtitle', {
+    description: 'Añade un subtítulo suelto a un proyecto (los tiempos son en milisegundos). Requiere projectId (UUID), startMs (>= 0), endMs (> startMs) y text. Se anexa al final. Devuelve el subtítulo creado con su id.',
+    inputSchema: {
+      projectId: z.string().uuid().describe('UUID del proyecto'),
+      startMs: z.number().int().min(0).describe('Inicio del subtítulo en ms'),
+      endMs: z.number().int().min(0).describe('Fin del subtítulo en ms (debe ser > startMs)'),
+      text: z.string().describe('Texto del subtítulo')
+    }
+  }, async ({ projectId, startMs, endMs, text }) => {
+    try {
+      await projectForActor(projectId, actor);
+      if (endMs <= startMs) throw new Error('endMs debe ser mayor que startMs');
+      const { Subtitle, Track } = getModels();
+      let subTrack = await Track.findOne({ where: { projectId, kind: 'subtitle' } });
+      if (!subTrack) subTrack = await Track.create({ projectId, kind: 'subtitle', name: 'Subtítulos', position: 0 });
+      const count = await Subtitle.count({ where: { projectId } });
+      const s = await Subtitle.create({ projectId, trackId: subTrack!.id, order: count, startMs, endMs, text });
+      return ok(s);
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool('delete_subtitle', {
+    description: 'Elimina un subtítulo de forma permanente. Requiere subtitleId (UUID). Devuelve { deleted: subtitleId }.',
+    inputSchema: { subtitleId: z.string().uuid().describe('UUID del subtítulo a eliminar') }
+  }, async ({ subtitleId }) => {
+    try {
+      const { Subtitle } = getModels();
+      const s = await Subtitle.findByPk(subtitleId);
+      if (!s) throw new Error('Subtítulo no encontrado');
+      await projectForActor(s.projectId, actor);
+      await s.destroy();
+      return ok({ deleted: subtitleId });
+    } catch (e) { return fail(e); }
+  });
+
   // --- Pistas y clips ---
   server.registerTool('add_track', {
     description: 'Añade una pista a un proyecto. Requiere projectId (UUID) y kind (uno de: video, audio, image, subtitle). Opcionalmente name; por defecto se genera con el tipo + número correlativo (p. ej. V2, A3). La pista se crea con position = cantidad de pistas existentes de ese tipo. Devuelve la pista creada con su id.',
@@ -228,6 +275,44 @@ export async function createMcpServer(actor: McpActor) {
       const existing = await Track.count({ where: { projectId, kind } });
       const t = await Track.create({ projectId, kind, name: name || `${kind[0].toUpperCase()}${existing + 1}`, position: existing });
       return ok(t);
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool('update_track', {
+    description: 'Actualiza una pista: name, kind (video/audio/image/subtitle), muted (silenciar), hidden (ocultar), locked o position. Requiere trackId (UUID). Envía solo los campos a cambiar. Devuelve la pista actualizada.',
+    inputSchema: {
+      trackId: z.string().uuid().describe('UUID de la pista a modificar'),
+      name: z.string().optional().describe('Nuevo nombre de la pista'),
+      kind: z.enum(['video', 'audio', 'image', 'subtitle']).optional().describe('Nuevo tipo de pista'),
+      muted: z.boolean().optional().describe('Silenciar la pista (afecta al audio)'),
+      hidden: z.boolean().optional().describe('Ocultar la pista (afecta a video/imagen)'),
+      locked: z.boolean().optional().describe('Bloquear la edición de la pista'),
+      position: z.number().int().optional().describe('Posición/orden de la pista')
+    }
+  }, async ({ trackId, ...fields }) => {
+    try {
+      const { Track } = getModels();
+      const t = await Track.findByPk(trackId);
+      if (!t) throw new Error('Pista no encontrada');
+      await projectForActor(t.projectId, actor);
+      await t.update(fields);
+      return ok(t);
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool('delete_track', {
+    description: 'Elimina una pista y todos sus clips de forma permanente. Requiere trackId (UUID). Recalcula la duración del proyecto. Devuelve { deleted: trackId }.',
+    inputSchema: { trackId: z.string().uuid().describe('UUID de la pista a eliminar') }
+  }, async ({ trackId }) => {
+    try {
+      const { Track } = getModels();
+      const t = await Track.findByPk(trackId);
+      if (!t) throw new Error('Pista no encontrada');
+      await projectForActor(t.projectId, actor);
+      const projectId = t.projectId;
+      await t.destroy();
+      await recalcProjectDuration(projectId);
+      return ok({ deleted: trackId });
     } catch (e) { return fail(e); }
   });
 
@@ -294,6 +379,32 @@ export async function createMcpServer(actor: McpActor) {
     } catch (e) { return fail(e); }
   });
 
+  server.registerTool('update_clip', {
+    description: 'Actualiza un clip: moverlo (timelineStart, segundos en la línea de tiempo), recortarlo (trimIn/trimOut, segundos del medio), cambiar su volumen (0–4), opacidad (0–1), pista destino (trackId) o nombre. Requiere clipId (UUID). Envía solo los campos a cambiar. Recalcula la duración del proyecto. Devuelve el clip actualizado.',
+    inputSchema: {
+      clipId: z.string().uuid().describe('UUID del clip a modificar'),
+      trackId: z.string().uuid().optional().describe('UUID de la pista destino (mover el clip a otra pista)'),
+      name: z.string().optional().describe('Nuevo nombre del clip'),
+      timelineStart: z.number().min(0).optional().describe('Nuevo inicio del clip en la línea de tiempo (segundos)'),
+      trimIn: z.number().min(0).optional().describe('Nuevo inicio del recorte dentro del medio (segundos)'),
+      trimOut: z.number().positive().optional().describe('Nuevo fin del recorte dentro del medio (segundos, > trimIn)'),
+      volume: z.number().min(0).max(4).optional().describe('Volumen del clip (1 = normal)'),
+      opacity: z.number().min(0).max(1).optional().describe('Opacidad del clip (1 = completamente visible)')
+    }
+  }, async ({ clipId, ...fields }) => {
+    try {
+      const { Clip, Track } = getModels();
+      const clip = await Clip.findByPk(clipId);
+      if (!clip) throw new Error('Clip no encontrado');
+      const track = await Track.findByPk(clip.trackId);
+      const project = await projectForActor(track!.projectId, actor);
+      if ('timelineStart' in fields) fields.timelineStart = Math.max(0, Number(fields.timelineStart));
+      await clip.update(fields);
+      await recalcProjectDuration(project.id);
+      return ok(clip);
+    } catch (e) { return fail(e); }
+  });
+
   // --- Exportación ---
   server.registerTool('list_export_presets', {
     description: 'Lista los presets de exportación disponibles (MP4 H.264/AAC para YouTube, WebM, audio M4A/MP3). No requiere parámetros. Cada preset incluye id, label, description y format; el id se usa en export_project.',
@@ -354,6 +465,26 @@ export async function createMcpServer(actor: McpActor) {
     }, async ({ text, voice, language, speed }) => {
       try {
         return ok(await generateTts(actor.userId, { text, voice, language, speed }));
+      } catch (e) { return fail(e); }
+    });
+
+    server.registerTool('tts_from_subtitles', {
+      description: 'Genera un ÚNICO audio de voz (TTS) a partir de los subtítulos del proyecto: cada frase suena en su startMs y, si una locución no cabe en su hueco [inicio, fin], se acelera para encajar (se devuelve la lista de ajustados con la velocidad aplicada). El audio se guarda como medio de audio del proyecto y se puede usar en add_clip. Requiere projectId (UUID). Opcionalmente voice (F1–F5/M1–M5), language y speed. Puede tardar varios minutos con muchos subtítulos. Devuelve { media, filename, durationMs, cueCount, adjustments }. Solo si el servicio tts está configurado.',
+      inputSchema: {
+        projectId: z.string().uuid().describe('UUID del proyecto cuyos subtítulos se locutarán'),
+        voice: z.string().optional().describe('Estilo de voz: F1–F5 (femeninas) o M1–M5 (masculinas)'),
+        language: z.string().optional().describe('Idioma de la narración (p. ej. es, en)'),
+        speed: z.number().min(0.7).max(2).optional().describe('Velocidad de habla base (1 = normal)')
+      }
+    }, async ({ projectId, voice, language, speed }) => {
+      try {
+        await projectForActor(projectId, actor);
+        const { Subtitle } = getModels();
+        const subs = await Subtitle.findAll({ where: { projectId }, order: [['startMs', 'ASC']] });
+        if (!subs.length) throw new Error('El proyecto no tiene subtítulos');
+        const cues = subs.map((s) => ({ startMs: s.startMs, endMs: s.endMs, text: s.text }));
+        const result = await generateTtsFromSubtitlesMedia(actor.userId, cues, { voice, language, speed });
+        return ok(result);
       } catch (e) { return fail(e); }
     });
   }

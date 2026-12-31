@@ -294,11 +294,20 @@ async function probeDurationMs(file: string): Promise<number> {
  * [startMs, endMs], se acelera con `atempo` para que encaje; se devuelven los ajustes aplicados
  * para que el usuario los revise y, si quiere, edite esos subtítulos y regenere.
  */
-export async function generateTtsFromSubtitles(
+interface SubtitleTtsCore {
+  buffer: Buffer;
+  mimeType: string;
+  filename: string;
+  durationMs: number;
+  cueCount: number;
+  adjustments: SubtitleTtsAdjustment[];
+}
+
+async function runSubtitleTts(
   cues: SubtitleTtsCue[],
   opts: { voice?: string; language?: string; speed?: number } = {},
   onProgress?: (done: number, total: number) => void
-): Promise<SubtitleTtsResult> {
+): Promise<SubtitleTtsCore> {
   const services = await getServices();
   if (!services.tts.enabled) throw new Error('El servicio TTS está desactivado');
 
@@ -360,14 +369,13 @@ export async function generateTtsFromSubtitles(
     args.push('-map', '[aout]', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-ac', '1', output);
     await runProcess('ffmpeg', args);
 
-    // 4) Devolver como data URL + nombre de archivo con fecha/hora
+    // 4) Buffer final + nombre de archivo con fecha/hora
     const outBuf = fs.readFileSync(output);
     const filename = `subtitulos_${stampYyyyMmMmDdHhMmSs()}.mp3`;
     return {
-      dataUrl: `data:audio/mpeg;base64,${outBuf.toString('base64')}`,
+      buffer: outBuf,
       mimeType: 'audio/mpeg',
       filename,
-      size: outBuf.length,
       durationMs: await probeDurationMs(output) || totalMs,
       cueCount: valid.length,
       adjustments
@@ -375,4 +383,34 @@ export async function generateTtsFromSubtitles(
   } finally {
     for (const f of tmpFiles) { try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch { /* ignore */ } }
   }
+}
+
+/** Web: genera el audio desde subtítulos y lo devuelve como data URL (previsualizar/descargar/agregar). */
+export async function generateTtsFromSubtitles(
+  cues: SubtitleTtsCue[],
+  opts: { voice?: string; language?: string; speed?: number } = {},
+  onProgress?: (done: number, total: number) => void
+): Promise<SubtitleTtsResult> {
+  const core = await runSubtitleTts(cues, opts, onProgress);
+  return {
+    dataUrl: `data:${core.mimeType};base64,${core.buffer.toString('base64')}`,
+    mimeType: core.mimeType,
+    filename: core.filename,
+    size: core.buffer.length,
+    durationMs: core.durationMs,
+    cueCount: core.cueCount,
+    adjustments: core.adjustments
+  };
+}
+
+/** MCP: genera el audio desde subtítulos y lo guarda como medio de audio del proyecto. */
+export async function generateTtsFromSubtitlesMedia(
+  ownerId: string,
+  cues: SubtitleTtsCue[],
+  opts: { voice?: string; language?: string; speed?: number } = {},
+  onProgress?: (done: number, total: number) => void
+) {
+  const core = await runSubtitleTts(cues, opts, onProgress);
+  const media = await saveAudioBuffer(core.buffer, core.mimeType, core.filename, ownerId);
+  return { media, filename: core.filename, durationMs: core.durationMs, cueCount: core.cueCount, adjustments: core.adjustments };
 }
