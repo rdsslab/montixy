@@ -47,9 +47,44 @@ Para cambiar a PostgreSQL: descomenta el servicio `postgres` en `docker-compose.
 - **Subtítulos SRT**: importar archivo `.srt` o pegar texto, exportar `.srt`, editar texto y tiempos, **arrastrar bloques y bordes con el mouse** (con snapping al playhead y otros subtítulos), subítulo activo resaltado y clic para saltar.
 - **Metadatos YouTube Studio**: nombre del proyecto, título, descripción, etiquetas, miniatura propia o generada con ffmpeg en el instante deseado.
 - **Exportación**: presets MP4 H.264/AAC (480p–4K), WebM VP9/Opus, audio M4A/MP3; subtítulos quemados con libass; respeta mute/hidden de pistas y volumen de clips; descarga directa.
-- **Medios grandes**: subida multipart en streaming a disco (sin bufferizar GB en RAM), proxies ligeros generados en segundo plano para el visor (GOP 0,5 s, ≤854 px), HTTP Range 206; la exportación siempre usa el archivo original.
+- **Medios grandes**: subida multipart en streaming a disco (sin bufferizar GB en RAM), **subida reanudable por fragmentos** (vía API o `scripts/montixy-upload.sh`, reanuda si se corta), proxies ligeros generados en segundo plano para el visor (GOP 0,5 s, ≤854 px), HTTP Range 206; la exportación siempre usa el archivo original. Dedup por SHA-256. Detalles en [Subida de medios](#subida-de-medios).
 - **Servicios IA bajo demanda**: adaptadores exactos para `whisper-local` (`POST /v1/audio/transcriptions` → segmentos/SRT), `supertonic-tts` (`POST /v1/tts` → WAV) y `stable-audio-3-cpu` (`POST /v1/jobs` → WAV). Se activan solo si configuras su URL en Ajustes o `.env`; si no, no aparecen en la UI ni como herramientas MCP.
 - **PWA instalable**: botón de instalar del navegador; offline mínimo para listar proyectos y leer/editar campos de texto cacheados.
+
+## Subida de medios
+
+Hay tres vías para meter archivos en la biblioteca de Medios; todas deduplican por contenido (SHA-256) y sondan duración/resolución (miniatura en vídeo/imagen grande, proxy en vídeo largo/grande).
+
+1. **Web**: botón *Medios* → subir (multipart en streaming, con barra de progreso).
+2. **API multipart** (un solo golpe, ideal desde scripts): `POST /api/media` con `Authorization: Bearer <token>` y cabecera `Origin` coincidente (CSRF).
+   ```bash
+   curl -H "Origin: http://localhost:3000" -H "Authorization: Bearer <TOKEN>" \
+     -F "files=@/ruta/video.mp4" http://localhost:3000/api/media
+   ```
+3. **API reanudable por fragmentos** (recomendada para archivos de varios GB o conexiones inestables): se sube en trozos y **reanuda** si se corta. Endpoints bajo `/api/uploads` (`POST` inicia, `PUT /chunks/[index]` sube un fragmento, `GET` da el estado, `POST /complete` ensambla y crea el medio, `DELETE` aborta). Autenticación por cookie o token Bearer.
+
+### Script reanudable `scripts/montixy-upload.sh`
+
+Cliente listo para usar: parte el archivo con `dd`, sube fragmento a fragmento **con reintentos** y **reanuda entre ejecuciones** (guarda el estado en `/tmp`).
+
+```bash
+# 1) Crea un token en Ajustes → Tokens de acceso (superadmin) y expórtalo:
+export MONTIXY_URL="http://localhost:3000"   # o http://<ip-intranet>:3000
+export MONTIXY_TOKEN="<tu-token>"
+
+# 2) Sube (si se corta, repite el mismo comando y continúa donde quedó):
+bash scripts/montixy-upload.sh /ruta/al/video.mp4
+```
+
+> **Nota nube (Heroku u otro):** el filesystem es efímero, así que los fragmentos en disco requerirían almacenamiento externo (p. ej. S3) para que la reanudación survive un reinicio. En intranet/local funciona tal cual.
+
+### Ejemplo: que un agente de IA (OpenCode) suba un archivo
+
+Como OpenCode tiene herramienta de shell y este repositorio, puede lanzar la subida él mismo. Tras exporting `MONTIXY_URL`/`MONTIXY_TOKEN` (o pasándole el token en el mensaje), basta con pedir:
+
+> **„Sube a Montixy el vídeo `/home/edwinspire/Videos/EditorVideos/mi_video.mp4`"**
+
+y OpenCode ejecuta `bash scripts/montixy-upload.sh <ruta>`. El medio queda disponible en la biblioteca (y vía MCP con `list_media` / `add_clip`).
 
 ## Servidor MCP remoto
 Endpoint: `POST http://<host>:3000/mcp` (Streamable HTTP, stateless JSON).
@@ -67,9 +102,16 @@ Ejemplo de configuración cliente:
 }
 ```
 
-**Herramientas base**: `list_projects`, `get_project`, `create_project`, `update_project_metadata`, `list_media`, `probe_media`, `generate_thumbnail`, `import_srt`, `export_srt`, `list_subtitles`, `update_subtitle`, `add_track`, `add_clip`, `split_clip`, `delete_clip`, `list_export_presets`, `export_project`, `get_export_status`.
+**Herramientas base** (25): cubren todo el editor.
+- *Proyectos*: `list_projects`, `get_project`, `create_project`, `update_project_metadata`, `delete_project`.
+- *Medios*: `list_media`, `probe_media`, `generate_thumbnail`, `upload_media` (`path` local / `url` / `base64`).
+- *Subtítulos*: `import_srt`, `export_srt`, `list_subtitles`, `update_subtitle`, `add_subtitle`, `delete_subtitle`.
+- *Pistas y clips*: `add_track`, `update_track`, `delete_track`, `add_clip`, `update_clip`, `split_clip`, `delete_clip`.
+- *Exportación*: `list_export_presets`, `export_project`, `get_export_status`.
 
-**Solo si el servicio está configurado**: `whisper_transcribe`, `tts_generate`, `musicgen_generate`.
+**Solo si el servicio está configurado**: `whisper_transcribe` (Whisper), `tts_generate` y `tts_from_subtitles` (TTS), `musicgen_generate` (música).
+
+> La subida de archivos de **varios GB** no va por MCP (los parámetros son JSON); para eso está la [subida reanudable](#subida-de-medios) (`/api/uploads` o `scripts/montixy-upload.sh`) con token Bearer.
 
 ## Notas de rendimiento (i3 / 8 GB)
 - Un único cerrojo exclusivo para trabajos pesados de ffmpeg: **exportación > proxy**, nunca dos procesos a la vez.
@@ -79,6 +121,6 @@ Ejemplo de configuración cliente:
 - En `docker-compose.yml` se puede limitar CPU/RAM si hace falta añadiendo `deploy.resources.limits`.
 
 ## Limitaciones conocidas
-- Los cambios de pistas/clips se guardan al soltar el ratón; subtítulos y metadatos se guardan con el botón Guardar.
+- Los cambios de pistas/clips se guardan al soltar el ratón; los **subtítulos se autoguardan** (debounce ~0,8 s, con indicador de estado) y los metadatos con el botón Guardar.
 - La cola de exportación y la de proxies están en memoria: si se reinicia el servidor durante un render, ese trabajo queda marcado como `running`.
 - Whisper-local limita a 100 MB por petición; para vídeos grandes se extrae previamente un MP3 mono a 16 kHz.
