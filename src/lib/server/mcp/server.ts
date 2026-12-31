@@ -12,6 +12,7 @@ import { enqueueExport } from '../exportQueue';
 import { recalcProjectDuration } from '../projectDuration';
 import { getServices } from '../services';
 import { generateMusic, generateTts, transcribeWithWhisper } from '../services/clients';
+import { APP_VERSION } from '$lib/version';
 
 export type McpActor = { userId: string; username: string };
 
@@ -30,7 +31,7 @@ async function projectForActor(projectId: string, actor: McpActor) {
 }
 
 export async function createMcpServer(actor: McpActor) {
-  const server = new McpServer({ name: 'montixy-mcp', version: '0.1.0' });
+  const server = new McpServer({ name: 'montixy-mcp', version: APP_VERSION });
 
   // --- Proyectos ---
   server.registerTool('list_projects', {

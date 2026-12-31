@@ -65,7 +65,9 @@ const dict = {
     whisper: 'Transcribir (Whisper)',
     tts: 'Generar voz (TTS)',
     musicgen: 'Generar música de fondo',
-    generate: 'Generar'
+    generate: 'Generar',
+    genAudio: 'Generar audio',
+    addToMedia: 'Agregar a medios'
   },
   en: {
     appName: 'Montixy',
@@ -128,7 +130,9 @@ const dict = {
     whisper: 'Transcribe (Whisper)',
     tts: 'Generate speech (TTS)',
     musicgen: 'Generate background music',
-    generate: 'Generate'
+    generate: 'Generate',
+    genAudio: 'Generate audio',
+    addToMedia: 'Add to media'
   }
 } as const;
 

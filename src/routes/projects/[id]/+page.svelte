@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { lang, t } from '$lib/i18n';
   import { parseSrt, toSrt, formatTimestamp, type SubtitleCue } from '$lib/srt';
   import SubtitleTimeline from '$lib/components/SubtitleTimeline.svelte';
@@ -77,6 +77,18 @@
   /** Modal de edición de pista. */
   let editingTrack = $state<Track | null>(null);
   let trackForm = $state<{ name: string; kind: Track['kind']; muted: boolean; hidden: boolean }>({ name: '', kind: 'video', muted: false, hidden: false });
+
+  /** Generación de un audio único desde los subtítulos (TTS respetando tiempos). */
+  interface TtsAdj { index: number; text: string; startMs: number; endMs: number; generatedMs: number; windowMs: number; speed: number }
+  interface TtsResult { dataUrl: string; mimeType: string; filename: string; size: number; durationMs: number; cueCount: number; adjustments: TtsAdj[] }
+  let ttsEnabled = $state(false);
+  let ttsBusy = $state(false);
+  let ttsDone = $state(0);
+  let ttsTotal = $state(0);
+  let ttsError = $state('');
+  let ttsResult = $state<TtsResult | null>(null);
+  let ttsAdding = $state(false);
+  let ttsPollTimer: ReturnType<typeof setInterval> | null = null;
 
   let currentMs = $derived(Math.round(currentSec * 1000));
   let mediaMap = $derived(Object.fromEntries(media.map((m) => [m.id, m])) as Record<string, Media>);
@@ -392,6 +404,79 @@
     a.href = url; a.download = `${project?.name || 'subtitulos'}.srt`; a.click();
     URL.revokeObjectURL(url);
   }
+
+  // --- Audio desde subtítulos (TTS respetando tiempos) ---
+  async function checkTtsEnabled() {
+    try {
+      const res = await fetch('/api/services');
+      if (res.ok) ttsEnabled = Boolean((await res.json()).tts?.enabled);
+    } catch { /* sin servicio disponible */ }
+  }
+
+  async function generateSubtitleAudio() {
+    ttsError = ''; ttsResult = null; ttsBusy = true; ttsDone = 0; ttsTotal = 0;
+    try {
+      const res = await fetch(`/api/projects/${projectId}/tts`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({})
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) { ttsError = j.error || 'Error al iniciar la generación'; ttsBusy = false; return; }
+      ttsTotal = j.total || 0;
+      pollTtsJob(j.jobId);
+    } catch {
+      ttsError = 'No se pudo iniciar la generación'; ttsBusy = false;
+    }
+  }
+
+  function pollTtsJob(jobId: string) {
+    stopTtsPoll();
+    ttsPollTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/projects/${projectId}/tts?jobId=${encodeURIComponent(jobId)}`);
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) { ttsError = j.error || 'Error consultando el trabajo'; stopTtsPoll(); ttsBusy = false; return; }
+        ttsDone = j.done || 0;
+        if (j.total) ttsTotal = j.total;
+        if (j.status === 'done') { ttsResult = j.result; stopTtsPoll(); ttsBusy = false; }
+        else if (j.status === 'error') { ttsError = j.error || 'Error generando el audio'; stopTtsPoll(); ttsBusy = false; }
+      } catch { /* se reintenta en el siguiente intervalo */ }
+    }, 1000);
+  }
+
+  function stopTtsPoll() {
+    if (ttsPollTimer) { clearInterval(ttsPollTimer); ttsPollTimer = null; }
+  }
+
+  function downloadTts() {
+    if (!ttsResult) return;
+    const result = ttsResult;
+    fetch(result.dataUrl).then((r) => r.blob()).then((blob) => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = result.filename; a.click();
+      URL.revokeObjectURL(url);
+    }).catch(() => { ttsError = 'No se pudo descargar el audio'; });
+  }
+
+  async function addTtsToMedia() {
+    if (!ttsResult) return;
+    ttsAdding = true; ttsError = '';
+    try {
+      const blob = await (await fetch(ttsResult.dataUrl)).blob();
+      const form = new FormData();
+      form.append('files', blob, ttsResult.filename);
+      const res = await fetch('/api/media', { method: 'POST', body: form });
+      if (res.ok) {
+        flash('Audio agregado a medios');
+        const m = await fetch('/api/media');
+        if (m.ok) media = await m.json();
+      } else ttsError = (await res.json().catch(() => ({}))).error || 'Error al agregar a medios';
+    } catch { ttsError = 'Error al agregar a medios'; }
+    finally { ttsAdding = false; }
+  }
+
+  onMount(() => { void checkTtsEnabled(); });
+  onDestroy(stopTtsPoll);
 
   // Sube con progreso (XHR.upload.onprogress; fetch no expone progreso de subida).
   function uploadFiles(newFiles: File[], dupeText: string) {
@@ -788,6 +873,9 @@
             <input type="file" accept=".srt" hidden bind:this={srtFileInput} onchange={onSrtFile} />
             <button class="btn secondary" onclick={downloadSrt}>{t('exportSrt', $lang)}</button>
             <button class="btn" onclick={saveSubtitles}>{t('save', $lang)}</button>
+            {#if ttsEnabled}
+              <button class="btn secondary" disabled={ttsBusy} onclick={generateSubtitleAudio} title="Genera un único audio con cada frase sonando en su tiempo (TTS)">🔊 {t('genAudio', $lang)}</button>
+            {/if}
           </div>
         {/if}
       </div>
@@ -805,6 +893,41 @@
             </div>
           {/each}
         </div>
+
+        {#if ttsEnabled}
+          {#if ttsBusy}
+            <div class="tts-progress">
+              <progress value={ttsTotal ? ttsDone / ttsTotal : 0} max="1"></progress>
+              <span class="muted">Generando audio… frase {ttsDone} de {ttsTotal || '…'}</span>
+            </div>
+          {/if}
+          {#if ttsError}<p class="error" style="margin:8px 0 0">{ttsError}</p>{/if}
+          {#if ttsResult}
+            <div class="tts-result">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <strong>🔊 Audio generado · {ttsResult.cueCount} frases · {(ttsResult.durationMs / 1000).toFixed(1)}s</strong>
+                <button class="mini" onclick={() => (ttsResult = null)} title="Descartar">✕</button>
+              </div>
+              <audio controls src={ttsResult.dataUrl} style="width:100%"></audio>
+              <p class="muted" style="font-size:12px;margin:4px 0">{ttsResult.filename} · {(ttsResult.size / 1024).toFixed(0)} KB</p>
+              <div class="row" style="gap:8px">
+                <button class="btn" onclick={downloadTts}>⬇ {t('download', $lang)}</button>
+                <button class="btn" disabled={ttsAdding} onclick={addTtsToMedia}>{ttsAdding ? 'Agregando…' : t('addToMedia', $lang)}</button>
+              </div>
+              {#if ttsResult.adjustments.length}
+                <div class="tts-adjust">
+                  <p class="muted" style="font-size:12px;margin:8px 0 4px">⚠ {ttsResult.adjustments.length} subtítulo(s) se aceleraron para encajar en su tiempo. Revísalos y, si lo necesitas, edítalos aquí y vuelve a generar:</p>
+                  <ul>
+                    {#each ttsResult.adjustments as a (a.index)}
+                      <li>#{a.index + 1} «{a.text}» — medía {(a.generatedMs / 1000).toFixed(1)}s y su hueco era {(a.windowMs / 1000).toFixed(1)}s → velocidad {a.speed}×</li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+            </div>
+          {/if}
+        {/if}
+
         <details style="margin-top:10px">
           <summary class="muted">Pegar texto SRT</summary>
           <textarea rows="5" style="width:100%;margin-top:8px" bind:value={srtText} placeholder="1&#10;00:00:01,000 --> 00:00:03,000&#10;Texto…"></textarea>
@@ -1002,6 +1125,12 @@
   .save-status.saving { color: #93c5fd; }
   .save-status.saved { color: #86efac; }
   .save-status.error { color: #fca5a5; }
+  .tts-progress { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .tts-progress progress { flex: 1; height: 10px; }
+  .tts-result { margin-top: 12px; border: 1px solid #2a3244; border-radius: 8px; padding: 12px; background: #10151f; display: flex; flex-direction: column; gap: 8px; }
+  .tts-result audio { border-radius: 6px; }
+  .tts-adjust { border-top: 1px solid #2a3244; margin-top: 4px; padding-top: 4px; }
+  .tts-adjust ul { margin: 0; padding-left: 20px; font-size: 12px; color: #cbd5e1; display: grid; gap: 3px; }
   .modal label { display: grid; gap: 5px; font-size: 13px; }
   .modal label.check { display: flex; align-items: center; gap: 8px; }
   .kind { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 3px; font-size: 10px; font-weight: 700; background: #334155; }

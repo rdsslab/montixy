@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { getModels } from '../db';
 import { config } from '../config';
-import { extractLightAudio, probeMedia } from '../ffmpeg';
+import { extractLightAudio, probeMedia, runProcess } from '../ffmpeg';
 import { serializeMedia } from '../serialize';
 import { getServices, type ServiceInfo, type ServiceKey } from './index';
 import type { SubtitleCue } from '$lib/srt';
@@ -246,4 +246,133 @@ export async function generateViaService(key: ServiceKey, ownerId: string, body:
     seed: body.seed ? Number(body.seed) : undefined
   };
   return embed ? generateMusicEmbed(margs) : generateMusic(ownerId, margs);
+}
+
+// --- Subtítulos → audio (TTS con tiempos) ---
+
+export interface SubtitleTtsCue { startMs: number; endMs: number; text: string }
+export interface SubtitleTtsAdjustment {
+  index: number;
+  text: string;
+  startMs: number;
+  endMs: number;
+  generatedMs: number;
+  windowMs: number;
+  speed: number;
+}
+export interface SubtitleTtsResult {
+  dataUrl: string;
+  mimeType: string;
+  filename: string;
+  size: number;
+  durationMs: number;
+  cueCount: number;
+  adjustments: SubtitleTtsAdjustment[];
+}
+
+/** Tope de aceleración (atempo). Evita velocidades absurdas; si aún no encaja, se reporta. */
+const TTS_MAX_SPEED = 16;
+
+/** Fecha/hora actual en formato yyyyMMdd_HHmmss (hora local del servidor). */
+function stampYyyyMmMmDdHhMmSs(d = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+async function probeDurationMs(file: string): Promise<number> {
+  try {
+    const probe = await probeMedia(file);
+    return Math.round(Number((probe.format as Record<string, unknown>)?.duration || 0) * 1000);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Genera un ÚNICO audio a partir de los subtítulos: cada frase se locuta con TTS y se coloca en
+ * su startMs (silencio entre frases según los timestamps). Si una locución dura más que su hueco
+ * [startMs, endMs], se acelera con `atempo` para que encaje; se devuelven los ajustes aplicados
+ * para que el usuario los revise y, si quiere, edite esos subtítulos y regenere.
+ */
+export async function generateTtsFromSubtitles(
+  cues: SubtitleTtsCue[],
+  opts: { voice?: string; language?: string; speed?: number } = {},
+  onProgress?: (done: number, total: number) => void
+): Promise<SubtitleTtsResult> {
+  const services = await getServices();
+  if (!services.tts.enabled) throw new Error('El servicio TTS está desactivado');
+
+  const valid = cues
+    .map((c) => ({ startMs: Math.max(0, Math.round(c.startMs)), endMs: Math.max(0, Math.round(c.endMs)), text: String(c.text || '').trim() }))
+    .filter((c) => c.text && c.endMs > c.startMs)
+    .sort((a, b) => a.startMs - b.startMs);
+  if (!valid.length) throw new Error('No hay subtítulos válidos para locutar');
+
+  const tmpFiles: string[] = [];
+  try {
+    // 1) Locutar cada frase y medir su duración real
+    interface Part { file: string; startMs: number; windowMs: number; index: number; text: string; generatedMs: number }
+    const parts: Part[] = [];
+    for (let i = 0; i < valid.length; i++) {
+      const c = valid[i];
+      const { buf } = await synthesizeTts({ text: c.text, voice: opts.voice, language: opts.language, speed: opts.speed });
+      const file = path.join(config.tmpDir, `tts_c${i}_${crypto.randomUUID()}.wav`);
+      fs.writeFileSync(file, buf);
+      tmpFiles.push(file);
+      parts.push({ file, startMs: c.startMs, windowMs: c.endMs - c.startMs, index: i, text: c.text, generatedMs: await probeDurationMs(file) });
+      onProgress?.(i + 1, valid.length);
+    }
+
+    // 2) Acelerar las que no caben en su hueco, registrando el ajuste
+    const adjustments: SubtitleTtsAdjustment[] = [];
+    for (const part of parts) {
+      if (part.generatedMs > 0 && part.generatedMs > part.windowMs) {
+        const speed = Math.min(part.generatedMs / part.windowMs, TTS_MAX_SPEED);
+        const out = path.join(config.tmpDir, `tts_f${part.index}_${crypto.randomUUID()}.wav`);
+        tmpFiles.push(out);
+        await runProcess('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', part.file, '-filter:a', `atempo=${speed.toFixed(4)}`, out]);
+        part.file = out;
+        adjustments.push({
+          index: part.index, text: part.text, startMs: part.startMs, endMs: part.startMs + part.windowMs,
+          generatedMs: part.generatedMs, windowMs: part.windowMs, speed: Math.round(speed * 100) / 100
+        });
+      }
+    }
+
+    // 3) Montar el audio único: cada frase con adelay a su startMs + silencio hasta el final
+    let totalMs = 500;
+    for (const c of valid) totalMs = Math.max(totalMs, c.endMs);
+    for (const part of parts) totalMs = Math.max(totalMs, part.startMs + (await probeDurationMs(part.file)));
+
+    const args: string[] = ['-y', '-hide_banner', '-loglevel', 'error'];
+    const chains: string[] = [];
+    parts.forEach((part, i) => {
+      args.push('-i', part.file);
+      chains.push(`[${i}:a]adelay=${Math.round(part.startMs)}:all=1,aresample=44100[a${i}]`);
+    });
+    const mixLabels = parts.map((_, i) => `[a${i}]`);
+    chains.push(`anullsrc=r=44100:cl=mono:d=${(totalMs / 1000).toFixed(3)}[sil]`);
+    mixLabels.push('[sil]');
+    chains.push(`${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0:duration=longest[aout]`);
+    args.push('-filter_complex', chains.join(';'));
+    const output = path.join(config.tmpDir, `tts_out_${crypto.randomUUID()}.mp3`);
+    tmpFiles.push(output);
+    args.push('-map', '[aout]', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-ac', '1', output);
+    await runProcess('ffmpeg', args);
+
+    // 4) Devolver como data URL + nombre de archivo con fecha/hora
+    const outBuf = fs.readFileSync(output);
+    const filename = `subtitulos_${stampYyyyMmMmDdHhMmSs()}.mp3`;
+    return {
+      dataUrl: `data:audio/mpeg;base64,${outBuf.toString('base64')}`,
+      mimeType: 'audio/mpeg',
+      filename,
+      size: outBuf.length,
+      durationMs: await probeDurationMs(output) || totalMs,
+      cueCount: valid.length,
+      adjustments
+    };
+  } finally {
+    for (const f of tmpFiles) { try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch { /* ignore */ } }
+  }
 }
