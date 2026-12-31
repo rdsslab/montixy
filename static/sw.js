@@ -1,5 +1,8 @@
-const CACHE = 'videoeditor-v2';
-const SHELL = ['/', '/login', '/manifest.webmanifest', '/icon.svg'];
+const CACHE = 'videoeditor-v3';
+// '/' NO va en SHELL: es una página autenticada y cachearla cache-first servía el HTML
+// (con el usuario incrustado) después de cerrar sesión. Las rutas autenticadas se sirven
+// siempre por red (manejador de navegación más abajo); solo se precachean assets públicos.
+const SHELL = ['/login', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

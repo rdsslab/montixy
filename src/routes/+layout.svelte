@@ -32,6 +32,14 @@
 
   async function logout() {
     await fetch('/api/auth/logout', { method: 'POST' });
+    // Purga la caché del service worker: evita que queden contenidos autenticados
+    // (HTML de '/' o datos de /api/projects) servidos tras cerrar sesión.
+    if (typeof caches !== 'undefined') {
+      try {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      } catch { /* sin caché */ }
+    }
     location.href = '/login';
   }
 </script>
