@@ -41,6 +41,10 @@ Para cambiar a PostgreSQL: descomenta el servicio `postgres` en `docker-compose.
 | `DATABASE_URL` | Si se define, usa Postgres en lugar de SQLite |
 | `MCP_TOKEN` | Token maestro opcional para `/mcp` (también se pueden crear tokens desde la UI) |
 | `WHISPER_URL`, `TTS_URL`, `MUSICGEN_URL` | URLs opcionales de los contenedores de IA (`whisper-local`, `supertonic-tts`, `stable-audio-3-cpu`). Si están vacíos, esos servicios y sus herramientas MCP permanecen desactivados. Los ajustes guardados en `/settings` (BD) sobrescriben estas variables. |
+| `BACKUP_ENABLED` | `true` (por defecto) para activar el backup automático programado de la BD. |
+| `BACKUP_INTERVAL_HOURS` | Cada cuántas horas se copia la BD automáticamente (por defecto `6`). |
+| `BACKUP_KEEP` | Nº de copias de la BD a conservar (rotación; por defecto `7`). |
+| `BACKUP_DIR` | Directorio de las copias de la BD (por defecto `<DATA_DIR>/backups`). |
 
 ## Funcionalidades
 - **Visor y línea de tiempo multipista**: video, audio, imágenes y subtítulos; mover, recortar bordes, dividir en el playhead (`✂`), copiar/cortar/pegar; silenciar/ocultar pistas y volumen por clip; audio multipista sincronizado en el preview.
@@ -85,6 +89,17 @@ Como OpenCode tiene herramienta de shell y este repositorio, puede lanzar la sub
 > **„Sube a Montixy el vídeo `/home/edwinspire/Videos/EditorVideos/mi_video.mp4`"**
 
 y OpenCode ejecuta `bash scripts/montixy-upload.sh <ruta>`. El medio queda disponible en la biblioteca (y vía MCP con `list_media` / `add_clip`).
+
+## Copias de seguridad
+
+- **Automática (BD)**: la app copia la base de datos de forma consistente (`VACUUM INTO`, sin bloquear) cada `BACKUP_INTERVAL_HOURS` horas en `<DATA_DIR>/backups`, conservando las `BACKUP_KEEP` más recientes (rotación). Se puede forzar con `POST /api/admin/backup` y listar con `GET /api/admin/backup` (ambos solo superadmin).
+- **Completa (BD + medios)**: `scripts/backup.sh` copia `DATA_DIR` (app.db + `media/` + `thumbs/`; los proxies/exports son regenerables y se omiten) a un destino con rotación (`BACKUP_KEEP_FULL`). Para cron o manual:
+  ```bash
+  DATA_DIR=/home/edwinspire/Videos/video_editor BACKUP_DEST=/backup/montixy bash scripts/backup.sh
+  # cron domingos 3:00: 0 3 * * 0 DATA_DIR=… BACKUP_DEST=… bash …/scripts/backup.sh
+  ```
+- **Restaurar**: detén la app, sustituye `<DATA_DIR>/app.db` por la copia y reinicia.
+- **Robustez tras reinicio**: las exportaciones y proxies en cola (o a medio lanzar) se **reencolan automáticamente** al arrancar, así ningún trabajo queda colgado.
 
 ## Servidor MCP remoto
 Endpoint: `POST http://<host>:3000/mcp` (Streamable HTTP, stateless JSON).

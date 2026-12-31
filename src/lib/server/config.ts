@@ -21,6 +21,13 @@ export const config = {
     whisperUrl: (process.env.WHISPER_URL || '').replace(/\/$/, ''),
     ttsUrl: (process.env.TTS_URL || '').replace(/\/$/, ''),
     musicgenUrl: (process.env.MUSICGEN_URL || '').replace(/\/$/, '')
+  },
+  /** Copias de seguridad de la base de datos (programadas + manuales). */
+  backup: {
+    dir: process.env.BACKUP_DIR || path.join(dataDir, 'backups'),
+    intervalHours: Number(process.env.BACKUP_INTERVAL_HOURS || 6),
+    keep: Number(process.env.BACKUP_KEEP || 7),
+    enabled: process.env.BACKUP_ENABLED !== 'false'
   }
 };
 
