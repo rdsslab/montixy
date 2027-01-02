@@ -15,6 +15,13 @@ Editor de video multipista con visor, subtítulos SRT editables arrastrando con 
 - Node 20+ (probado con Node 24)
 - `ffmpeg` y `ffprobe` instalados (en Docker ya vienen incluidos)
 
+## Tests
+```bash
+npm test          # una pasada (Vitest)
+npm run test:watch  # modo vigilancia
+```
+Cubren: SRT (parseo/escritura), args de ffmpeg (presets, render, ASS), utilidades de auth y la guarda de permisos (`requireApiUser`/`requireSuperAdmin`/`requirePageUser`).
+
 ## Arranque local
 ```bash
 cp .env.example .env
